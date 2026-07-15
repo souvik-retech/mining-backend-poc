@@ -1,0 +1,111 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider     = "prisma-client-js"
+  moduleFormat = "cjs"
+}
+
+model Mine {
+  id                 String                @id @default(uuid()) @map("mine_id")
+  name               String
+  type               String                // "UG" or "OC"
+  location           String
+  createdAt          DateTime              @default(now()) @map("created_at")
+  operationalYears   MineOperationalYear[]
+  costItems          CostItem[]
+
+  @@map("mines")
+}
+
+model MineOperationalYear {
+  id        String   @id @default(uuid())
+  mineId    String   @map("mine_id")
+  mine      Mine     @relation(fields: [mineId], references: [id], onDelete: Cascade)
+  year      Int
+  isActive  Boolean  @default(true) @map("is_active")
+
+  @@map("mine_operational_years")
+}
+
+model EntityMaster {
+  entity_master_id String           @id @default(uuid())
+  entity_name      String           @unique // "ECL", "MDO", etc.
+  functions        FunctionMaster[]
+
+  @@map("entity_master")
+}
+
+model FunctionMaster {
+  function_master_id String       @id @default(uuid())
+  function_name      String       // The active Sheet, e.g., "Residential buildings"
+  entity_master_id   String       // 🟢 Moved here as per your requirement
+  entity_master      EntityMaster @relation(fields: [entity_master_id], references: [entity_master_id], onDelete: Cascade)
+  cost_items         CostItem[]
+
+  @@map("function_master")
+}
+
+model CostItem {
+  cost_item_id       String              @id @default(uuid())
+  function_master_id String
+  function           FunctionMaster      @relation(fields: [function_master_id], references: [function_master_id], onDelete: Cascade)
+  mine_id            String
+  mine               Mine                @relation(fields: [mine_id], references: [mine_id], onDelete: Cascade)
+  cost_item_name     String              // e.g., "For Executives"
+  category           String?
+  created_at         DateTime            @default(now())
+  calculated_inputs  CalculatedInput[]
+  calculation_results CalculationResult[]
+
+  @@map("cost_item")
+}
+
+model CalculatedNode {
+  node_id             String              @id @default(uuid())
+  name                String              // "Manpower", "Qrts", "Unit Cost", "Amount"
+  node_type           String              // "INPUT" or "CALCULATED"
+  description         String?
+  calculated_inputs   CalculatedInput[]
+  calculation_results CalculationResult[]
+
+  @@map("calculated_nodes")
+}
+
+model CalculatedInput {
+  id           String         @id @default(uuid())
+  cost_item_id String
+  cost_item    CostItem       @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+  node_id      String
+  node         CalculatedNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
+  input_value  Float          // Stores scalar inputs: 37, 37, 40
+  run_id       String?
+
+  @@map("calculation_inputs")
+}
+
+model PhaseMaster {
+  phase_id            String              @id @default(uuid())
+  phase_name          String              @unique // "C1", "C2", "P1", "P2", "P3", "P4"
+  calculation_results CalculationResult[]
+
+  @@map("phase_master")
+}
+
+model CalculationResult {
+  calculation_result_id String          @id @default(uuid())
+  run_id                String?
+  node_id               String
+  node                  CalculatedNode  @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
+  cost_item_id          String
+  cost_item             CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+  result_value          Float           // Stores calculated amount (1480) OR phase values (296)
+  phase_id              String?         // Nullable: Null for row total "Amount" column, populated for horizontal phases
+  phase                 PhaseMaster?    @relation(fields: [phase_id], references: [phase_id], onDelete: Cascade)
+  type                  String          // "manual" or "calculated"
+  evaluated_at          DateTime        @default(now())
+
+  @@map("calculation_results")
+}
