@@ -1,111 +1,149 @@
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["partialIndexes"]
+  moduleFormat    = "cjs"
 }
 
-generator client {
-  provider     = "prisma-client-js"
-  moduleFormat = "cjs"
+datasource db {
+  provider = "postgresql"
 }
 
 model Mine {
-  id                 String                @id @default(uuid()) @map("mine_id")
-  name               String
-  type               String                // "UG" or "OC"
-  location           String
-  createdAt          DateTime              @default(now()) @map("created_at")
-  operationalYears   MineOperationalYear[]
-  costItems          CostItem[]
+  mine_id          String                @id @default(uuid()) @map("mine_id")
+  name             String
+  type             String?
+  location         String?
+  createdAt        DateTime              @default(now()) @map("created_at")
+  costItems        CostItem[]
+  operationalYears MineOperationalYear[]
 
-  @@map("mines")
+  @@map("Mine")
 }
 
 model MineOperationalYear {
-  id        String   @id @default(uuid())
-  mineId    String   @map("mine_id")
-  mine      Mine     @relation(fields: [mineId], references: [id], onDelete: Cascade)
-  year      Int
-  isActive  Boolean  @default(true) @map("is_active")
+  id       String @id @default(uuid())
+  mineId   String @map("mine_id")
+  year     Int
+  isActive String @default("yes") @map("is_active")
+  mine     Mine   @relation(fields: [mineId], references: [mine_id])
 
-  @@map("mine_operational_years")
+  @@map("MineOperationalYear")
 }
 
 model EntityMaster {
   entity_master_id String           @id @default(uuid())
-  entity_name      String           @unique // "ECL", "MDO", etc.
+  entity_name      String           @map("name")
   functions        FunctionMaster[]
 
-  @@map("entity_master")
+  @@map("EntityMaster")
 }
 
 model FunctionMaster {
   function_master_id String       @id @default(uuid())
-  function_name      String       // The active Sheet, e.g., "Residential buildings"
-  entity_master_id   String       // 🟢 Moved here as per your requirement
-  entity_master      EntityMaster @relation(fields: [entity_master_id], references: [entity_master_id], onDelete: Cascade)
-  cost_items         CostItem[]
+  entity_master_id   String
+  function_name      String
+  CostItem           CostItem[]
+  entity_master      EntityMaster @relation(fields: [entity_master_id], references: [entity_master_id])
 
-  @@map("function_master")
+  @@map("FunctionMaster")
 }
 
 model CostItem {
-  cost_item_id       String              @id @default(uuid())
-  function_master_id String
-  function           FunctionMaster      @relation(fields: [function_master_id], references: [function_master_id], onDelete: Cascade)
-  mine_id            String
-  mine               Mine                @relation(fields: [mine_id], references: [mine_id], onDelete: Cascade)
-  cost_item_name     String              // e.g., "For Executives"
-  category           String?
-  created_at         DateTime            @default(now())
-  calculated_inputs  CalculatedInput[]
-  calculation_results CalculationResult[]
+  cost_item_id          String                  @id @default(uuid())
+  function_master_id    String
+  mine_id               String
+  name                  String
+  category              String?
+  created_at            DateTime                @default(now())
+  CalculationDependency CalculationDependency[]
+  CalculationInput      CalculationInput[]
+  CalculationNode       CalculationNode[]
+  CalculationResult     CalculationResult[]
+  FunctionMaster        FunctionMaster          @relation(fields: [function_master_id], references: [function_master_id])
+  mine                  Mine                    @relation(fields: [mine_id], references: [mine_id])
+  PhaseFormula          PhaseFormula[]
 
-  @@map("cost_item")
+  @@map("CostItem")
 }
 
-model CalculatedNode {
-  node_id             String              @id @default(uuid())
-  name                String              // "Manpower", "Qrts", "Unit Cost", "Amount"
-  node_type           String              // "INPUT" or "CALCULATED"
-  description         String?
-  calculated_inputs   CalculatedInput[]
-  calculation_results CalculationResult[]
-
-  @@map("calculated_nodes")
-}
-
-model CalculatedInput {
-  id           String         @id @default(uuid())
+model CalculationInput {
+  id           String          @id @default(uuid())
   cost_item_id String
-  cost_item    CostItem       @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
   node_id      String
-  node         CalculatedNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
-  input_value  Float          // Stores scalar inputs: 37, 37, 40
   run_id       String?
+  input_value  Float
+  cost_item    CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+  node         CalculationNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
 
-  @@map("calculation_inputs")
+  @@map("CalculationInput")
 }
 
 model PhaseMaster {
-  phase_id            String              @id @default(uuid())
-  phase_name          String              @unique // "C1", "C2", "P1", "P2", "P3", "P4"
-  calculation_results CalculationResult[]
+  phase_master_id   String              @id @default(uuid())
+  phase_name        String
+  CalculationResult CalculationResult[]
+  PhaseFormula      PhaseFormula[]
 
-  @@map("phase_master")
+  @@map("PhaseMaster")
 }
 
 model CalculationResult {
-  calculation_result_id String          @id @default(uuid())
-  run_id                String?
-  node_id               String
-  node                  CalculatedNode  @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
-  cost_item_id          String
-  cost_item             CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
-  result_value          Float           // Stores calculated amount (1480) OR phase values (296)
-  phase_id              String?         // Nullable: Null for row total "Amount" column, populated for horizontal phases
-  phase                 PhaseMaster?    @relation(fields: [phase_id], references: [phase_id], onDelete: Cascade)
-  type                  String          // "manual" or "calculated"
-  evaluated_at          DateTime        @default(now())
+  id              String          @id @default(uuid())
+  run_id          String?
+  node_id         String
+  cost_item_id    String
+  phase_master_id String?
+  result_value    Float
+  type            String
+  cost_item       CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+  node            CalculationNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade)
+  phase           PhaseMaster?    @relation(fields: [phase_master_id], references: [phase_master_id], onDelete: Cascade)
 
-  @@map("calculation_results")
+  @@map("CalculationResult")
+}
+
+model CalculationDependency {
+  id                 String   @id @default(uuid())
+  node_id            String
+  depends_on_node_id String
+  cost_item_id       String
+  phase_id           String?
+  CostItem           CostItem @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+
+  @@map("CalculationDependency")
+}
+
+model CalculationNode {
+  node_id           String              @id @default(uuid())
+  name              String
+  node_type         String
+  cost_item_id      String
+  description       String?
+  CalculationInput  CalculationInput[]
+  cost_item         CostItem            @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade)
+  CalculationResult CalculationResult[]
+  PhaseFormula      PhaseFormula[]
+
+  @@map("CalculationNode")
+}
+
+model PhaseFormula {
+  phase_formula_id String          @id @default(dbgenerated("gen_random_uuid()")) @map("phase_formula_id") @db.Uuid
+  node_id          String          @map("node_id")
+  phase_id         String          @map("phase_id")
+  cost_item_id     String          @map("cost_item_id")
+  year             Int?            @map("year")
+  dsl_expression   String?         @map("dsl_expression") @db.VarChar(60)
+  percentage       Decimal?        @map("percentage") @db.Decimal(5, 2)
+  version          Int?            @map("version")
+  CostItem         CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_cost_item")
+  CalculationNode  CalculationNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_node")
+  PhaseMaster      PhaseMaster     @relation(fields: [phase_id], references: [phase_master_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_phase")
+
+  @@unique([node_id, phase_id, cost_item_id, year], map: "idx_unique_phase_formula", where: raw("(year IS NOT NULL)"))
+  @@index([cost_item_id], map: "idx_phase_formulas_cost_item_id")
+  @@index([node_id], map: "idx_phase_formulas_node_id")
+  @@index([phase_id], map: "idx_phase_formulas_phase_id")
+  @@index([year], map: "idx_phase_formulas_year")
+  @@map("PhaseFormulas")
 }

@@ -21,18 +21,17 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
     return this.client.$transaction.bind(this.client);
   }
 
-  // Model accessors
   get mine() { return this.client.mine; }
   get mineOperationalYear() { return this.client.mineOperationalYear; }
   get entityMaster() { return this.client.entityMaster; }
   get functionMaster() { return this.client.functionMaster; }
   get costItem() { return this.client.costItem; }
   get calculationNode() { return this.client.calculationNode; }
-  get calculationInput() { return this.client.calculationInput; }
+  get calculationInput() { return this.client.calculationInput; }  // ← CalculationInput
   get phaseMaster() { return this.client.phaseMaster; }
   get calculationResult() { return this.client.calculationResult; }
   get calculationDependency() { return this.client.calculationDependency; }
-  get calculationFormula() { return this.client.calculationFormula; }
+  get phaseFormula() { return this.client.phaseFormula; }
 
   async onModuleInit() {
     await this.client.$connect();

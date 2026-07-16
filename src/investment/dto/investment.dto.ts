@@ -7,160 +7,209 @@ import {
   IsArray, 
   ValidateNested, 
   IsNumber, 
-  IsOptional, 
   IsIn 
 } from 'class-validator';
 
-/**
- * 📊 Phase Timeline Validation & Swagger Examples
- */
+/* ==========================================================================
+   SHARED NESTED STRUCTURES
+   ========================================================================== */
+
 export class PhaseDataDto {
-  @ApiProperty({ example: 'C2', description: 'Name of the timeline phase column' })
-  @IsNotEmpty({ message: 'phase_name is required' })
+  @ApiProperty({ example: 'C2' })
+  @IsNotEmpty()
   @IsString()
   phase_name: string;
 
-  @ApiProperty({ example: 296, description: 'Calculated or manual distribution value' })
-  @IsNotEmpty({ message: 'phase value is required' })
-  @IsNumber({}, { message: 'phase value must be a valid number' })
+  @ApiProperty({ example: 296 })
+  @IsNotEmpty()
+  @IsNumber()
   value: number;
 
   @ApiProperty({ example: 'calculated', enum: ['manual', 'calculated'] })
   @IsNotEmpty()
   @IsString()
-  @IsIn(['manual', 'calculated'], { message: 'calculation_mode must be either manual or calculated' })
+  @IsIn(['manual', 'calculated'])
   calculation_mode: string;
 }
 
-/**
- * 📊 Vertical Column Inputs Validation & Swagger Examples
- */
 export class InputNodeDto {
-  @ApiProperty({ example: 'Manpower', description: 'Name of the calculation input column' })
-  @IsNotEmpty({ message: 'node_name is required' })
+  @ApiProperty({ example: 'Manpower' })
+  @IsNotEmpty()
   @IsString()
   node_name: string;
 
-  @ApiProperty({ example: 37, description: 'Raw scalar cell entry value' })
-  @IsNotEmpty({ message: 'input value is required' })
-  @IsNumber({}, { message: 'input value must be a valid number' })
+  @ApiProperty({ example: 37 })
+  @IsNotEmpty()
+  @IsNumber()
   value: number;
 }
 
-/**
- * 📊 Individual Cost Item Row Validation & Swagger Examples
- */
-export class CostItemDto {
-  @ApiProperty({ 
-    example: 'e39cb40d-d922-48a0-9750-cf91e5285741', 
-    required: false, 
-    description: 'Leave blank for CREATE, pass valid UUID for UPDATE' 
-  })
-  @IsOptional()
-  @IsUUID('4', { message: 'Provided cost item ID must be a valid UUID' })
-  id?: string;
+/* ==========================================================================
+   1. CREATE PAYLOAD STRUCTURE (No IDs allowed)
+   ========================================================================== */
 
-  @ApiProperty({ example: 'For Executives', description: 'Name/Description of the spreadsheet row' })
-  @IsNotEmpty({ message: 'cost_item name is a required field' })
+export class CreateCostItemDto {
+  @ApiProperty({ example: 'For Executives' })
+  @IsNotEmpty()
   @IsString()
   name: string;
 
-  @ApiProperty({ 
-    type: [InputNodeDto],
-    example: [
-      { "node_name": "Manpower", "value": 37 },
-      { "node_name": "Qrts", "value": 37 },
-      { "node_name": "Unit Cost", "value": 40 }
-    ]
-  })
+  @ApiProperty({ type: [InputNodeDto] })
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => InputNodeDto)
   inputs: InputNodeDto[];
 
-  @ApiProperty({ example: 1480, description: 'Total vertical calculated matrix value' })
-  @IsNotEmpty({ message: 'amount_value total is required' })
+  @ApiProperty({ example: 1480 })
+  @IsNotEmpty()
   @IsNumber()
   amount_value: number;
 
-  @ApiProperty({ 
-    type: [PhaseDataDto],
-    example: [
-      { "phase_name": "C1", "value": 0, "calculation_mode": "manual" },
-      { "phase_name": "C2", "value": 296, "calculation_mode": "calculated" }
-    ]
-  })
+  @ApiProperty({ type: [PhaseDataDto] })
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => PhaseDataDto)
   phasing: PhaseDataDto[];
 }
 
-/**
- * 📊 Entity Group Block Validation & Swagger Examples
- */
-export class EntityGroupDto {
-  @ApiProperty({ example: 'ECL', description: 'Target reporting entity corporate master record' })
-  @IsNotEmpty({ message: 'entity_name is required' })
+export class CreateEntityGroupDto {
+  @ApiProperty({ example: 'ECL' })
+  @IsNotEmpty()
   @IsString()
   entity_name: string;
 
-  @ApiProperty({ type: [CostItemDto] })
+  @ApiProperty({ type: [CreateCostItemDto] })
   @IsArray()
   @ValidateNested({ each: true })
-  @Type(() => CostItemDto)
-  costItems: CostItemDto[];
+  @Type(() => CreateCostItemDto)
+  costItems: CreateCostItemDto[];
 }
 
-/**
- * 🔒 Master Controller Payload Entry-Point with Full Combined Example
- */
-export class BulkInvestmentPayloadDto {
-  @ApiProperty({ example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb', description: 'Valid reference UUID pointing to a Mine' })
-  @IsNotEmpty({ message: 'mine_id is required' })
-  @IsUUID('4', { message: 'mine_id must be a valid UUID string' })
-  mine_id: string;
-
+export class CreateBulkInvestmentDto {
   @ApiProperty({ example: 'Chuperbhita Simlong OCP' })
-  @IsNotEmpty({ message: 'mine_name is required' })
+  @IsNotEmpty()
   @IsString()
   mine_name: string;
 
-  @ApiProperty({ example: 'e292ba94-1a22-441d-b8bc-fc6392019baa', description: 'Valid reference UUID pointing to a Function Sheet' })
-  @IsNotEmpty({ message: 'function_master_id is required' })
-  @IsUUID('4', { message: 'function_master_id must be a valid UUID string' })
+  @ApiProperty({ example: 'e292ba94-1a22-441d-b8bc-fc6392019baa' })
+  @IsNotEmpty()
+  @IsUUID('4')
   function_master_id: string;
 
   @ApiProperty({ example: 'Residential buildings' })
-  @IsNotEmpty({ message: 'function_name is required' })
+  @IsNotEmpty()
   @IsString()
   function_name: string;
 
-  @ApiProperty({ 
-    type: [EntityGroupDto],
-    example: [
-      {
-        "entity_name": "ECL",
-        "costItems": [
-          {
-            "name": "For Executives",
-            "inputs": [
-              { "node_name": "Manpower", "value": 37 },
-              { "node_name": "Qrts", "value": 37 },
-              { "node_name": "Unit Cost", "value": 40 }
-            ],
-            "amount_value": 1480,
-            "phasing": [
-              { "phase_name": "C1", "value": 0, "calculation_mode": "manual" },
-              { "phase_name": "C2", "value": 296, "calculation_mode": "calculated" }
-            ]
-          }
-        ]
-      }
-    ]
-  })
+  @ApiProperty({ type: [CreateEntityGroupDto] })
   @IsArray()
   @ValidateNested({ each: true })
-  @Type(() => EntityGroupDto)
-  entities: EntityGroupDto[];
+  @Type(() => CreateEntityGroupDto)
+  entities: CreateEntityGroupDto[];
+}
+
+/* ==========================================================================
+   2. UPDATE PAYLOAD STRUCTURE (IDs are strictly REQUIRED)
+   ========================================================================== */
+
+export class UpdateCostItemDto {
+  @ApiProperty({ example: 'e39cb40d-d922-48a0-9750-cf91e5285741' })
+  @IsNotEmpty()
+  @IsUUID('4')
+  id: string;
+
+  @ApiProperty({ example: 'For Executives' })
+  @IsNotEmpty()
+  @IsString()
+  name: string;
+
+  @ApiProperty({ type: [InputNodeDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => InputNodeDto)
+  inputs: InputNodeDto[];
+
+  @ApiProperty({ example: 1480 })
+  @IsNotEmpty()
+  @IsNumber()
+  amount_value: number;
+
+  @ApiProperty({ type: [PhaseDataDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PhaseDataDto)
+  phasing: PhaseDataDto[];
+}
+
+export class UpdateEntityGroupDto {
+  @ApiProperty({ example: 'ECL' })
+  @IsNotEmpty()
+  @IsString()
+  entity_name: string;
+
+  @ApiProperty({ type: [UpdateCostItemDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => UpdateCostItemDto)
+  costItems: UpdateCostItemDto[];
+}
+
+export class UpdateBulkInvestmentDto {
+  @ApiProperty({ example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb' })
+  @IsNotEmpty()
+  @IsUUID('4') // 🔒 Required to target the specific project mine
+  mine_id: string;
+
+  @ApiProperty({ example: 'Chuperbhita Simlong OCP' })
+  @IsNotEmpty()
+  @IsString()
+  mine_name: string;
+
+  @ApiProperty({ example: 'e292ba94-1a22-441d-b8bc-fc6392019baa' })
+  @IsNotEmpty()
+  @IsUUID('4')
+  function_master_id: string;
+
+  @ApiProperty({ example: 'Residential buildings' })
+  @IsNotEmpty()
+  @IsString()
+  function_name: string;
+
+  @ApiProperty({ type: [UpdateEntityGroupDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => UpdateEntityGroupDto)
+  entities: UpdateEntityGroupDto[];
+}
+
+/* ==========================================================================
+   3. DELETE PAYLOAD STRUCTURES
+   ========================================================================== */
+
+export class DeleteMineDto {
+  @ApiProperty({ 
+    example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb',
+    description: 'The UUID of the mine to delete'
+  })
+  @IsNotEmpty()
+  @IsUUID('4')
+  mine_id: string;
+}
+
+export class DeleteCostItemDto {
+  @ApiProperty({ 
+    example: 'e39cb40d-d922-48a0-9750-cf91e5285741',
+    description: 'The UUID of the cost item to delete'
+  })
+  @IsNotEmpty()
+  @IsUUID('4')
+  cost_item_id: string;
+
+  @ApiProperty({ 
+    example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb',
+    description: 'The UUID of the mine that the cost item belongs to'
+  })
+  @IsNotEmpty()
+  @IsUUID('4')
+  mine_id: string;
 }

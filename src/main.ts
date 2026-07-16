@@ -18,7 +18,7 @@ async function bootstrap() {
   );
 
   const config = new DocumentBuilder()
-    .setTitle('Mining Investment Matrix Tracker API')
+    .setTitle('Mining Investment API')
     .setDescription('Backend processing pipeline matching core calculation templates.')
     .setVersion('1.0')
     .build();

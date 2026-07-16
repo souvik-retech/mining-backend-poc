@@ -1,226 +1,638 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { BulkInvestmentPayloadDto } from './dto/investment.dto';
+import {
+  CreateBulkInvestmentDto,
+  UpdateBulkInvestmentDto,
+  DeleteMineDto,
+  DeleteCostItemDto,
+} from './dto/investment.dto';
 
 @Injectable()
 export class InvestmentService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * 🟢 1. SEPARATE BULK CREATE (POST)
+   * 1. BULK CREATE
    */
-  async createBulkInvestment(dto: BulkInvestmentPayloadDto) {
-    return this.prisma.$transaction(async (tx) => {
-      const recordsCreated: any[] = [];
+  async createBulkInvestment(dto: CreateBulkInvestmentDto) {
+    const { v4: uuidv4 } = await import('uuid');
+    const existingMine = await this.prisma.mine.findFirst({
+      where: { name: dto.mine_name },
+    });
 
-      const mine = await tx.mine.upsert({
-        where: { mine_id: dto.mine_id },
-        update: { name: dto.mine_name },
-        create: { mine_id: dto.mine_id, name: dto.mine_name },
-      });
+    if (existingMine) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: 'Conflict',
+        message: `A mine profile with the name "${dto.mine_name}" already exists.`,
+      };
+    }
 
-      for (const group of dto.entities) {
-        // 🟢 FIX: Look up by regular field name since it's not unique, fallback to creation
-        let entity = await tx.entityMaster.findFirst({
-          where: { name: group.entity_name },
-        });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const recordsCreated: any[] = [];
+        let duplicateFoundMsg: string | null = null;
 
-        if (!entity) {
-          entity = await tx.entityMaster.create({
-            data: { name: group.entity_name },
-          });
-        }
-
-        const sheet = await tx.functionMaster.upsert({
-          where: { function_master_id: dto.function_master_id },
-          update: { function_name: dto.function_name },
-          create: {
-            function_master_id: dto.function_master_id,
-            function_name: dto.function_name,
-            entity_master_id: entity.entity_master_id,
+        const mine = await tx.mine.create({
+          data: {
+            name: dto.mine_name,
+            type: 'UG',
+            location: 'Default',
           },
         });
 
-        for (const item of group.costItems) {
-          const costItem = await tx.costItem.create({
-            data: {
-              name: item.name, // Matches 'name' from schema runtime model log
-              mine_id: mine.mine_id,
-              function_master_id: sheet.function_master_id,
+        const targetedMineId = mine.mine_id;
+
+        for (const group of dto.entities) {
+          if (duplicateFoundMsg) break;
+
+          let entity = await tx.entityMaster.findFirst({
+            where: { entity_name: group.entity_name },
+          });
+
+          if (!entity) {
+            entity = await tx.entityMaster.create({
+              data: { entity_name: group.entity_name },
+            });
+          }
+
+          const sheet = await tx.functionMaster.upsert({
+            where: { function_master_id: dto.function_master_id },
+            update: { function_name: dto.function_name },
+            create: {
+              function_master_id: dto.function_master_id,
+              function_name: dto.function_name,
+              entity_master_id: entity.entity_master_id,
             },
           });
 
-          // Seed column input blocks
-          for (const input of item.inputs) {
-            let node = await tx.calculationNode.findFirst({ where: { name: input.node_name } });
-            if (!node) {
-              node = await tx.calculationNode.create({
-                data: { name: input.node_name, node_type: 'INPUT' },
+          for (const item of group.costItems) {
+            const duplicateCostItem = await tx.costItem.findFirst({
+              where: {
+                name: item.name,
+                mine_id: targetedMineId,
+              },
+            });
+
+            if (duplicateCostItem) {
+              duplicateFoundMsg = `The cost item row named "${item.name}" already exists under this mine setup.`;
+              break;
+            }
+
+            const costItem = await tx.costItem.create({
+              data: {
+                name: item.name,
+                mine_id: targetedMineId,
+                function_master_id: sheet.function_master_id,
+              },
+            });
+
+            for (const input of item.inputs) {
+              let node = await tx.calculationNode.findFirst({
+                where: { 
+                  name: input.node_name,
+                  cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id filter
+                },
+              });
+
+              if (!node) {
+                node = await tx.calculationNode.create({
+                  data: { 
+                    node_id: uuidv4(),
+                    name: input.node_name, 
+                    node_type: 'INPUT',
+                    cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id
+                  },
+                });
+              }
+
+              await tx.calculationInput.create({
+                data: {
+                  cost_item_id: costItem.cost_item_id,
+                  node_id: node.node_id,
+                  input_value: input.value,
+                },
               });
             }
-            await tx.calculationInput.create({
-              data: {
-                cost_item_id: costItem.cost_item_id,
-                node_id: node.node_id,
-                input_value: input.value,
+
+            let amountNode = await tx.calculationNode.findFirst({
+              where: { 
+                name: 'Amount',
+                cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id filter
               },
             });
-          }
 
-          // Seed primary calculated total block ("Amount")
-          let amountNode = await tx.calculationNode.findFirst({ where: { name: 'Amount' } });
-          if (!amountNode) {
-            amountNode = await tx.calculationNode.create({
-              data: { name: 'Amount', node_type: 'CALCULATED' },
-            });
-          }
-          await tx.calculationResult.create({
-            data: {
-              cost_item_id: costItem.cost_item_id,
-              node_id: amountNode.node_id,
-              result_value: item.amount_value,
-              phase_master_id: null, // Matches 'phase_master_id' from your actual database log
-              type: 'calculated',
-            },
-          });
-
-          // Seed horizontal distribution phases
-          for (const phase of item.phasing) {
-            let phaseMaster = await tx.phaseMaster.findFirst({ where: { name: phase.phase_name } });
-            if (!phaseMaster) {
-              phaseMaster = await tx.phaseMaster.create({ data: { name: phase.phase_name } });
+            if (!amountNode) {
+              amountNode = await tx.calculationNode.create({
+                data: { 
+                  node_id: uuidv4(),
+                  name: 'Amount', 
+                  node_type: 'CALCULATED',
+                  cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id
+                },
+              });
             }
+
             await tx.calculationResult.create({
               data: {
+                id: uuidv4(),
                 cost_item_id: costItem.cost_item_id,
                 node_id: amountNode.node_id,
-                result_value: phase.value,
-                phase_master_id: phaseMaster.phase_master_id,
-                type: phase.calculation_mode,
+                result_value: item.amount_value,
+                phase_master_id: null,
+                type: 'calculated',
               },
             });
-          }
-          recordsCreated.push(costItem);
-        }
-      }
 
+            for (const phase of item.phasing) {
+              let phaseMaster = await tx.phaseMaster.findFirst({
+                where: { phase_name: phase.phase_name },
+              });
+
+              if (!phaseMaster) {
+                phaseMaster = await tx.phaseMaster.create({
+                  data: { phase_name: phase.phase_name },
+                });
+              }
+
+              await tx.calculationResult.create({
+                data: {
+                  id: uuidv4(),
+                  cost_item_id: costItem.cost_item_id,
+                  node_id: amountNode.node_id,
+                  result_value: phase.value,
+                  phase_master_id: phaseMaster.phase_master_id,
+                  type: phase.calculation_mode,
+                },
+              });
+            }
+            recordsCreated.push(costItem);
+          }
+        }
+
+        if (duplicateFoundMsg) {
+          return {
+            success: false,
+            statusCode: 409,
+            error: 'Conflict',
+            message: duplicateFoundMsg,
+          };
+        }
+
+        return {
+          success: true,
+          statusCode: 201,
+          message: `Successfully created mine matrix setup with ${recordsCreated.length} cost rows.`,
+          count: recordsCreated.length,
+          data: recordsCreated,
+        };
+      });
+    } catch (dbError: any) {
       return {
-        status: 'success',
-        message: 'Initialized and saved spreadsheet rows successfully.',
-        count: recordsCreated.length,
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Database write operation failed: ${dbError.message || 'Transaction aborted.'}`,
       };
-    });
+    }
   }
 
   /**
-   * 🔵 2. SEPARATE BULK UPDATE (PUT)
+   * 2. BULK UPDATE
    */
-  async updateBulkInvestment(dto: BulkInvestmentPayloadDto) {
-    return this.prisma.$transaction(async (tx) => {
-      const recordsUpdated: any[] = [];
+  async updateBulkInvestment(dto: UpdateBulkInvestmentDto) {
+    const { v4: uuidv4 } = await import('uuid');
+    const targetMine = await this.prisma.mine.findFirst({
+      where: { mine_id: dto.mine_id },
+    });
 
-      const mine = await tx.mine.upsert({
-        where: { mine_id: dto.mine_id },
-        update: { name: dto.mine_name },
-        create: { mine_id: dto.mine_id, name: dto.mine_name },
+    if (!targetMine) {
+      return {
+        success: false,
+        statusCode: 404,
+        error: 'Not Found',
+        message: `Target mine with ID "${dto.mine_id}" could not be found.`,
+      };
+    }
+
+    if (targetMine.name !== dto.mine_name) {
+      const nameConflict = await this.prisma.mine.findFirst({
+        where: { name: dto.mine_name },
       });
-
-      let amountNode = await tx.calculationNode.findFirst({ where: { name: 'Amount' } });
-      if (!amountNode) {
-        amountNode = await tx.calculationNode.create({
-          data: { name: 'Amount', node_type: 'CALCULATED' },
-        });
+      if (nameConflict) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: 'Conflict',
+          message: `The name "${dto.mine_name}" is already taken by another mine profile.`,
+        };
       }
+    }
 
-      for (const group of dto.entities) {
-        // 🟢 FIX: Look up by regular field name here too
-        let entity = await tx.entityMaster.findFirst({
-          where: { name: group.entity_name },
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const recordsUpdated: any[] = [];
+        let duplicateFoundMsg: string | null = null;
+        const targetedId = targetMine.mine_id;
+
+        const mine = await tx.mine.update({
+          where: { mine_id: targetedId },
+          data: { name: dto.mine_name },
         });
 
-        if (!entity) {
-          entity = await tx.entityMaster.create({
-            data: { name: group.entity_name },
-          });
+        if (!dto.entities || dto.entities.length === 0) {
+          return {
+            success: true,
+            statusCode: 200,
+            message: `Mine name updated successfully to "${dto.mine_name}".`,
+            count: 0,
+          };
         }
 
-        const sheet = await tx.functionMaster.upsert({
-          where: { function_master_id: dto.function_master_id },
-          update: { function_name: dto.function_name },
-          create: {
-            function_master_id: dto.function_master_id,
-            function_name: dto.function_name,
-            entity_master_id: entity.entity_master_id,
-          },
-        });
+        for (const group of dto.entities) {
+          if (duplicateFoundMsg) break;
 
-        for (const item of group.costItems) {
-          if (!item.id) {
-            throw new NotFoundException(`Cannot perform row update because target cost_item_id is missing.`);
+          let entity = await tx.entityMaster.findFirst({
+            where: { entity_name: group.entity_name },
+          });
+
+          if (!entity) {
+            entity = await tx.entityMaster.create({
+              data: { entity_name: group.entity_name },
+            });
           }
 
-          const costItem = await tx.costItem.update({
-            where: { cost_item_id: item.id },
-            data: {
-              name: item.name,
-              mine_id: mine.mine_id,
-              function_master_id: sheet.function_master_id,
+          const sheet = await tx.functionMaster.upsert({
+            where: { function_master_id: dto.function_master_id },
+            update: { function_name: dto.function_name },
+            create: {
+              function_master_id: dto.function_master_id,
+              function_name: dto.function_name,
+              entity_master_id: entity.entity_master_id,
             },
           });
 
-          await tx.calculationInput.deleteMany({ where: { cost_item_id: costItem.cost_item_id } });
-          await tx.calculationResult.deleteMany({ where: { cost_item_id: costItem.cost_item_id } });
+          for (const item of group.costItems) {
+            const existingCostItem = await tx.costItem.findFirst({
+              where: {
+                name: item.name,
+                mine_id: targetedId,
+              },
+            });
 
-          for (const input of item.inputs) {
-            let node = await tx.calculationNode.findFirst({ where: { name: input.node_name } });
-            if (!node) {
-              node = await tx.calculationNode.create({
-                data: { name: input.node_name, node_type: 'INPUT' },
+            let costItem;
+
+            if (existingCostItem) {
+              costItem = await tx.costItem.update({
+                where: { cost_item_id: existingCostItem.cost_item_id },
+                data: {
+                  name: item.name,
+                  function_master_id: sheet.function_master_id,
+                },
+              });
+            } else {
+              costItem = await tx.costItem.create({
+                data: {
+                  cost_item_id: item.id || uuidv4(),
+                  name: item.name,
+                  mine_id: targetedId,
+                  function_master_id: sheet.function_master_id,
+                },
               });
             }
-            await tx.calculationInput.create({
-              data: {
+
+            // Delete old inputs and results
+            await tx.calculationInput.deleteMany({
+              where: { cost_item_id: costItem.cost_item_id },
+            });
+            await tx.calculationResult.deleteMany({
+              where: { cost_item_id: costItem.cost_item_id },
+            });
+            // Delete old calculation nodes for this cost item
+            await tx.calculationNode.deleteMany({
+              where: { cost_item_id: costItem.cost_item_id },
+            });
+
+            // Get or create Amount node for this cost item
+            let amountNode = await tx.calculationNode.findFirst({
+              where: { 
+                name: 'Amount',
                 cost_item_id: costItem.cost_item_id,
-                node_id: node.node_id,
-                input_value: input.value,
               },
             });
-          }
 
-          await tx.calculationResult.create({
-            data: {
-              cost_item_id: costItem.cost_item_id,
-              node_id: amountNode.node_id,
-              result_value: item.amount_value,
-              phase_master_id: null,
-              type: 'calculated',
-            },
-          });
-
-          for (const phase of item.phasing) {
-            let phaseMaster = await tx.phaseMaster.findFirst({ where: { name: phase.phase_name } });
-            if (!phaseMaster) {
-              phaseMaster = await tx.phaseMaster.create({ data: { name: phase.phase_name } });
+            if (!amountNode) {
+              amountNode = await tx.calculationNode.create({
+                data: {
+                  node_id: uuidv4(),
+                  name: 'Amount',
+                  node_type: 'CALCULATED',
+                  cost_item_id: costItem.cost_item_id,
+                },
+              });
             }
+
+            // Create new inputs
+            for (const input of item.inputs) {
+              let node = await tx.calculationNode.findFirst({
+                where: { 
+                  name: input.node_name,
+                  cost_item_id: costItem.cost_item_id,
+                },
+              });
+
+              if (!node) {
+                node = await tx.calculationNode.create({
+                  data: {
+                    node_id: uuidv4(),
+                    name: input.node_name,
+                    node_type: 'INPUT',
+                    cost_item_id: costItem.cost_item_id,
+                  },
+                });
+              }
+
+              await tx.calculationInput.create({
+                data: {
+                  cost_item_id: costItem.cost_item_id,
+                  node_id: node.node_id,
+                  input_value: input.value,
+                },
+              });
+            }
+
+            // Create amount calculation result
             await tx.calculationResult.create({
               data: {
+                id: uuidv4(),
                 cost_item_id: costItem.cost_item_id,
                 node_id: amountNode.node_id,
-                result_value: phase.value,
-                phase_master_id: phaseMaster.phase_master_id,
-                type: phase.calculation_mode,
+                result_value: item.amount_value,
+                phase_master_id: null,
+                type: 'calculated',
               },
             });
+
+            // Create phase calculation results
+            for (const phase of item.phasing) {
+              let phaseMaster = await tx.phaseMaster.findFirst({
+                where: { phase_name: phase.phase_name },
+              });
+
+              if (!phaseMaster) {
+                phaseMaster = await tx.phaseMaster.create({
+                  data: { phase_name: phase.phase_name },
+                });
+              }
+
+              await tx.calculationResult.create({
+                data: {
+                  id: uuidv4(),
+                  cost_item_id: costItem.cost_item_id,
+                  node_id: amountNode.node_id,
+                  result_value: phase.value,
+                  phase_master_id: phaseMaster.phase_master_id,
+                  type: phase.calculation_mode,
+                },
+              });
+            }
+            recordsUpdated.push(costItem);
           }
-          recordsUpdated.push(costItem);
         }
-      }
+
+        if (duplicateFoundMsg) {
+          return {
+            success: false,
+            statusCode: 409,
+            error: 'Conflict',
+            message: duplicateFoundMsg,
+          };
+        }
+
+        return {
+          success: true,
+          statusCode: 200,
+          message: `Successfully synchronized updates across ${recordsUpdated.length} matrix elements.`,
+          count: recordsUpdated.length,
+          data: recordsUpdated,
+        };
+      });
+    } catch (updateError: any) {
+      console.error('Update error:', updateError);
+      return {
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Matrix update failed: ${updateError.message || 'Transaction aborted.'}`,
+      };
+    }
+  }
+
+  /**
+   * 3. GET ALL PHASES
+   */
+  async getPhaseList() {
+    try {
+      const phases = await this.prisma.phaseMaster.findMany({
+        select: {
+          phase_name: true,
+        },
+        orderBy: {
+          phase_name: 'asc',
+        },
+      });
 
       return {
-        status: 'success',
-        message: 'Spreadsheet rows and relational values synchronized successfully.',
-        count: recordsUpdated.length,
+        success: true,
+        statusCode: 200,
+        data: phases.map((p) => p.phase_name),
       };
-    });
+    } catch (error: any) {
+      console.error('Failed to fetch phase master list:', error);
+      return {
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Failed to retrieve phases: ${error.message || 'Unknown database issue.'}`,
+      };
+    }
+  }
+
+  /**
+   * 4. DELETE MINE
+   */
+  async deleteMine(dto: DeleteMineDto) {
+    try {
+      const existingMine = await this.prisma.mine.findFirst({
+        where: { mine_id: dto.mine_id },
+        include: {
+          costItems: {
+            include: {
+              CalculationInput: true,
+              CalculationResult: true,
+              CalculationNode: true,  // ← Added
+            }
+          },
+          operationalYears: true,
+        },
+      });
+
+      if (!existingMine) {
+        return {
+          success: false,
+          statusCode: 404,
+          error: 'Not Found',
+          message: `Mine with ID "${dto.mine_id}" not found.`,
+        };
+      }
+
+      let totalInputs = 0;
+      let totalResults = 0;
+      let totalNodes = 0;
+      const costItemCount = existingMine.costItems.length;
+      
+      existingMine.costItems.forEach(item => {
+        totalInputs += item.CalculationInput?.length || 0;
+        totalResults += item.CalculationResult?.length || 0;
+        totalNodes += item.CalculationNode?.length || 0;
+      });
+
+      await this.prisma.$transaction(async (tx) => {
+        for (const costItem of existingMine.costItems) {
+          await tx.calculationInput.deleteMany({
+            where: { cost_item_id: costItem.cost_item_id },
+          });
+          await tx.calculationResult.deleteMany({
+            where: { cost_item_id: costItem.cost_item_id },
+          });
+          await tx.calculationDependency.deleteMany({
+            where: { cost_item_id: costItem.cost_item_id },
+          });
+          await tx.phaseFormula.deleteMany({
+            where: { cost_item_id: costItem.cost_item_id },
+          });
+          await tx.calculationNode.deleteMany({
+            where: { cost_item_id: costItem.cost_item_id },
+          });
+        }
+
+        await tx.costItem.deleteMany({
+          where: { mine_id: dto.mine_id },
+        });
+
+        await tx.mineOperationalYear.deleteMany({
+          where: { mineId: dto.mine_id },
+        });
+
+        await tx.mine.delete({
+          where: { mine_id: dto.mine_id },
+        });
+      });
+
+      return {
+        success: true,
+        statusCode: 200,
+        message: `Mine "${existingMine.name}" deleted successfully.`,
+        data: {
+          mine_id: dto.mine_id,
+          mine_name: existingMine.name,
+          deleted_records: {
+            cost_items: costItemCount,
+            calculation_inputs: totalInputs,
+            calculation_results: totalResults,
+            calculation_nodes: totalNodes,
+            operational_years: existingMine.operationalYears.length,
+          },
+        },
+      };
+    } catch (error: any) {
+      console.error('Delete mine error:', error);
+      return {
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Failed to delete mine: ${error.message || 'Unknown error.'}`,
+      };
+    }
+  }
+
+  /**
+   * 5. DELETE COST ITEM
+   */
+  async deleteCostItem(dto: DeleteCostItemDto) {
+    try {
+      const existingCostItem = await this.prisma.costItem.findFirst({
+        where: {
+          cost_item_id: dto.cost_item_id,
+          mine_id: dto.mine_id,
+        },
+        include: {
+          mine: true,
+          CalculationInput: true,
+          CalculationResult: true,
+          CalculationNode: true,  // ← Added
+        },
+      });
+
+      if (!existingCostItem) {
+        return {
+          success: false,
+          statusCode: 404,
+          error: 'Not Found',
+          message: `Cost item with ID "${dto.cost_item_id}" not found in the specified mine.`,
+        };
+      }
+
+      const inputCount = existingCostItem.CalculationInput?.length || 0;
+      const resultCount = existingCostItem.CalculationResult?.length || 0;
+      const nodeCount = existingCostItem.CalculationNode?.length || 0;
+
+      await this.prisma.$transaction(async (tx) => {
+        await tx.calculationInput.deleteMany({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+        await tx.calculationResult.deleteMany({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+        await tx.calculationDependency.deleteMany({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+        await tx.phaseFormula.deleteMany({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+        await tx.calculationNode.deleteMany({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+        await tx.costItem.delete({
+          where: { cost_item_id: dto.cost_item_id },
+        });
+      });
+
+      return {
+        success: true,
+        statusCode: 200,
+        message: `Cost item "${existingCostItem.name}" deleted successfully.`,
+        data: {
+          cost_item_id: dto.cost_item_id,
+          cost_item_name: existingCostItem.name,
+          mine_id: dto.mine_id,
+          mine_name: existingCostItem.mine.name,
+          deleted_records: {
+            calculation_inputs: inputCount,
+            calculation_results: resultCount,
+            calculation_nodes: nodeCount,
+          },
+        },
+      };
+    } catch (error: any) {
+      console.error('Delete cost item error:', error);
+      return {
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Failed to delete cost item: ${error.message || 'Unknown error.'}`,
+      };
+    }
   }
 }
