@@ -33,6 +33,7 @@ export class InvestmentService {
       return await this.prisma.$transaction(async (tx) => {
         const recordsCreated: any[] = [];
         let duplicateFoundMsg: string | null = null;
+        console.log(Object.values(tx), "111111111111111111111111111")
 
         const mine = await tx.mine.create({
           data: {
@@ -136,13 +137,18 @@ export class InvestmentService {
 
             await tx.phaseFormula.create({
               data: {
-                node_id: amountNode.node_id,
-                phase_id: '',
-                cost_item_id: costItem.cost_item_id,
                 year: null,
                 dsl_expression: 'Qrts * Unit Cost',
                 percentage: null,
                 version: null,
+
+                CostItem: {
+                  connect: { cost_item_id: costItem.cost_item_id },
+                },
+
+                CalculationNode: {
+                  connect: { node_id: amountNode.node_id },
+                },
               },
             });
 
@@ -171,13 +177,25 @@ export class InvestmentService {
               if (phase.calculation_mode === 'calculated') {
                 await tx.phaseFormula.create({
                   data: {
-                    node_id: amountNode.node_id,
-                    phase_id: phaseMaster.phase_master_id,
-                    cost_item_id: costItem.cost_item_id,
                     year: null,
                     dsl_expression: 'Amount * percentage',
                     percentage: phase.percentage || null,
                     version: null,
+                    CostItem: {
+                      connect: {
+                        cost_item_id: costItem.cost_item_id,
+                      },
+                    },
+                    CalculationNode: {
+                      connect: {
+                        node_id: amountNode.node_id,
+                      },
+                    },
+                    PhaseMaster: {
+                      connect: {
+                        phase_master_id: phaseMaster.phase_master_id,
+                      },
+                    },
                   },
                 });
               }
@@ -388,15 +406,26 @@ export class InvestmentService {
               });
             }
 
+            // Create PhaseFormula for Amount (phase_id = null)
             await tx.phaseFormula.create({
               data: {
                 node_id: amountNode.node_id,
-                phase_id: '',
+                phase_id: null,
                 cost_item_id: costItem.cost_item_id,
                 year: null,
                 dsl_expression: 'Qrts * Unit Cost',
                 percentage: null,
                 version: null,
+                CostItem: {
+                  connect: {
+                    cost_item_id: costItem.cost_item_id,
+                  },
+                },
+                CalculationNode: {
+                  connect: {
+                    node_id: amountNode.node_id,
+                  },
+                },
               },
             });
 
@@ -432,6 +461,21 @@ export class InvestmentService {
                     dsl_expression: 'Amount * percentage',
                     percentage: phase.percentage || null,
                     version: null,
+                    CostItem: {
+                      connect: {
+                        cost_item_id: costItem.cost_item_id,
+                      },
+                    },
+                    CalculationNode: {
+                      connect: {
+                        node_id: amountNode.node_id,
+                      },
+                    },
+                    PhaseMaster: {
+                      connect: {
+                        phase_master_id: phaseMaster.phase_master_id,
+                      },
+                    },
                   },
                 });
               }

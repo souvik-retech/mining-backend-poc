@@ -130,20 +130,17 @@ model CalculationNode {
 model PhaseFormula {
   phase_formula_id String          @id @default(dbgenerated("gen_random_uuid()")) @map("phase_formula_id") @db.Uuid
   node_id          String          @map("node_id")
-  phase_id         String          @map("phase_id")
+  phase_id         String?         @map("phase_id")
   cost_item_id     String          @map("cost_item_id")
   year             Int?            @map("year")
   dsl_expression   String?         @map("dsl_expression") @db.VarChar(60)
   percentage       Decimal?        @map("percentage") @db.Decimal(5, 2)
   version          Int?            @map("version")
+  created_at       DateTime?       @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime?       @default(now()) @db.Timestamptz(6)
   CostItem         CostItem        @relation(fields: [cost_item_id], references: [cost_item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_cost_item")
   CalculationNode  CalculationNode @relation(fields: [node_id], references: [node_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_node")
-  PhaseMaster      PhaseMaster     @relation(fields: [phase_id], references: [phase_master_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_phase")
+  PhaseMaster      PhaseMaster?    @relation(fields: [phase_id], references: [phase_master_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_phase_formulas_phase")
 
-  @@unique([node_id, phase_id, cost_item_id, year], map: "idx_unique_phase_formula", where: raw("(year IS NOT NULL)"))
-  @@index([cost_item_id], map: "idx_phase_formulas_cost_item_id")
-  @@index([node_id], map: "idx_phase_formulas_node_id")
-  @@index([phase_id], map: "idx_phase_formulas_phase_id")
-  @@index([year], map: "idx_phase_formulas_year")
   @@map("PhaseFormulas")
 }
