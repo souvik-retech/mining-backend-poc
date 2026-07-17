@@ -24,7 +24,8 @@ import {
 @ApiTags('Investments Grid Operations')
 @Controller('investments')
 export class InvestmentController {
-  constructor(private readonly investmentService: InvestmentService,
+  constructor(
+    private readonly investmentService: InvestmentService,
     private readonly excelService: ExcelService,
   ) {}
 
@@ -86,17 +87,27 @@ export class InvestmentController {
     return this.investmentService.deleteCostItem(dto);
   }
 
-
- @Post('download-excel')
+  @Post('download-excel')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Download investment data as Excel file' })
-  @ApiResponse({ status: 200, description: 'Excel file downloaded successfully.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Excel file downloaded successfully.',
+  })
   async downloadExcel(@Body() dto: DownloadExcelDto, @Res() res: Response) {
     try {
-      const buffer = await this.excelService.generateInvestmentExcel(dto.mine_id);
-      
-      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.setHeader('Content-Disposition', 'attachment; filename=investment_report.xlsx');
+      const buffer = await this.excelService.generateInvestmentExcel(
+        dto.mine_id,
+      );
+
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename=investment_report.xlsx',
+      );
       res.send(buffer);
     } catch (error: any) {
       return res.status(500).json({
@@ -106,6 +117,17 @@ export class InvestmentController {
         message: error.message,
       });
     }
+  }
+
+  @Get('get-all-list')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Get all investments with complete data' })
+  @ApiResponse({
+    status: 200,
+    description: 'All investments retrieved successfully.',
+  })
+  async getAllInvestmentsList() {
+    return this.investmentService.getAllInvestmentsList();
   }
 }
 

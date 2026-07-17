@@ -33,7 +33,7 @@ export class InvestmentService {
       return await this.prisma.$transaction(async (tx) => {
         const recordsCreated: any[] = [];
         let duplicateFoundMsg: string | null = null;
-        console.log(Object.values(tx), "111111111111111111111111111")
+        console.log(Object.values(tx), '111111111111111111111111111');
 
         const mine = await tx.mine.create({
           data: {
@@ -91,7 +91,7 @@ export class InvestmentService {
 
             for (const input of item.inputs) {
               let node = await tx.calculationNode.findFirst({
-                where: { 
+                where: {
                   name: input.node_name,
                   cost_item_id: costItem.cost_item_id,
                 },
@@ -99,9 +99,9 @@ export class InvestmentService {
 
               if (!node) {
                 node = await tx.calculationNode.create({
-                  data: { 
+                  data: {
                     node_id: uuidv4(),
-                    name: input.node_name, 
+                    name: input.node_name,
                     node_type: 'INPUT',
                     cost_item_id: costItem.cost_item_id,
                   },
@@ -118,7 +118,7 @@ export class InvestmentService {
             }
 
             let amountNode = await tx.calculationNode.findFirst({
-              where: { 
+              where: {
                 name: 'Amount',
                 cost_item_id: costItem.cost_item_id,
               },
@@ -126,9 +126,9 @@ export class InvestmentService {
 
             if (!amountNode) {
               amountNode = await tx.calculationNode.create({
-                data: { 
+                data: {
                   node_id: uuidv4(),
-                  name: 'Amount', 
+                  name: 'Amount',
                   node_type: 'CALCULATED',
                   cost_item_id: costItem.cost_item_id,
                 },
@@ -362,7 +362,7 @@ export class InvestmentService {
 
             for (const input of item.inputs) {
               let node = await tx.calculationNode.findFirst({
-                where: { 
+                where: {
                   name: input.node_name,
                   cost_item_id: costItem.cost_item_id,
                 },
@@ -389,7 +389,7 @@ export class InvestmentService {
             }
 
             let amountNode = await tx.calculationNode.findFirst({
-              where: { 
+              where: {
                 name: 'Amount',
                 cost_item_id: costItem.cost_item_id,
               },
@@ -566,7 +566,7 @@ export class InvestmentService {
               CalculationInput: true,
               CalculationResult: true,
               CalculationNode: true,
-            }
+            },
           },
           operationalYears: true,
         },
@@ -585,8 +585,8 @@ export class InvestmentService {
       let totalResults = 0;
       let totalNodes = 0;
       const costItemCount = existingMine.costItems.length;
-      
-      existingMine.costItems.forEach(item => {
+
+      existingMine.costItems.forEach((item) => {
         totalInputs += item.CalculationInput?.length || 0;
         totalResults += item.CalculationResult?.length || 0;
         totalNodes += item.CalculationNode?.length || 0;
@@ -726,6 +726,120 @@ export class InvestmentService {
         statusCode: 500,
         error: 'Internal Server Error',
         message: `Failed to delete cost item: ${error.message || 'Unknown error.'}`,
+      };
+    }
+  }
+
+  /**
+   * 6. GET ALL INVESTMENTS LIST
+   * Fetches all mines with their complete investment data
+   */
+  async getAllInvestmentsList() {
+    try {
+      const mines = await this.prisma.mine.findMany({
+        include: {
+          costItems: {
+            include: {
+              FunctionMaster: {
+                include: {
+                  entity_master: true,
+                },
+              },
+              CalculationInput: {
+                include: {
+                  node: true,
+                },
+              },
+              CalculationResult: {
+                include: {
+                  node: true,
+                  phase: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: {
+          name: 'asc',
+        },
+      });
+
+      // Transform data to the required format
+      const formattedData = mines.map((mine) => {
+        // Group cost items by entity
+        const entityMap = new Map();
+
+        mine.costItems.forEach((costItem) => {
+          const entityName =
+            costItem.FunctionMaster?.entity_master?.entity_name || 'Unknown';
+          const entityId =
+            costItem.FunctionMaster?.entity_master?.entity_master_id ||
+            entityName;
+
+          if (!entityMap.has(entityId)) {
+            entityMap.set(entityId, {
+              entity_id: entityId,
+              entity_name: entityName,
+              costItems: [],
+            });
+          }
+
+          // Get inputs
+          const inputs = costItem.CalculationInput.map((input) => ({
+            node_name: input.node?.name || 'Unknown',
+            value: input.input_value || 0,
+          }));
+
+          // Get amount
+          const amountResult = costItem.CalculationResult.find(
+            (cr) => cr.node?.name === 'Amount' && cr.phase_master_id === null,
+          );
+
+          // Get phasing
+          const phasing = costItem.CalculationResult.filter(
+            (cr) => cr.node?.name === 'Amount' && cr.phase_master_id !== null,
+          ).map((cr) => ({
+            phase_name: cr.phase?.phase_name || 'Unknown',
+            value: cr.result_value || 0,
+            calculation_mode: cr.type || 'manual',
+          }));
+
+          entityMap.get(entityId).costItems.push({
+            cost_item_id: costItem.cost_item_id,
+            name: costItem.name,
+            inputs: inputs,
+            amount_value: amountResult?.result_value || 0,
+            phasing: phasing,
+          });
+        });
+
+        // Get function master details
+        const firstCostItem = mine.costItems[0];
+        const functionMaster = firstCostItem?.FunctionMaster;
+
+        return {
+          mine_id: mine.mine_id,
+          mine_name: mine.name,
+          appendix_label: 'APPENDIX A 2.2', // You can make this dynamic if needed
+          function_master_id: functionMaster?.function_master_id || '',
+          function_name: functionMaster?.function_name || '',
+          entities: Array.from(entityMap.values()),
+        };
+      });
+
+      return {
+        success: true,
+        statusCode: 200,
+        data: formattedData,
+        count: formattedData.length,
+      };
+    } catch (error: any) {
+      console.error('Failed to fetch investments list:', error);
+      return {
+        success: false,
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: `Failed to retrieve investments: ${error.message || 'Unknown database issue.'}`,
       };
     }
   }
