@@ -92,7 +92,7 @@ export class InvestmentService {
               let node = await tx.calculationNode.findFirst({
                 where: { 
                   name: input.node_name,
-                  cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id filter
+                  cost_item_id: costItem.cost_item_id,
                 },
               });
 
@@ -102,7 +102,7 @@ export class InvestmentService {
                     node_id: uuidv4(),
                     name: input.node_name, 
                     node_type: 'INPUT',
-                    cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id
+                    cost_item_id: costItem.cost_item_id,
                   },
                 });
               }
@@ -119,7 +119,7 @@ export class InvestmentService {
             let amountNode = await tx.calculationNode.findFirst({
               where: { 
                 name: 'Amount',
-                cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id filter
+                cost_item_id: costItem.cost_item_id,
               },
             });
 
@@ -129,10 +129,22 @@ export class InvestmentService {
                   node_id: uuidv4(),
                   name: 'Amount', 
                   node_type: 'CALCULATED',
-                  cost_item_id: costItem.cost_item_id,  // ← Added cost_item_id
+                  cost_item_id: costItem.cost_item_id,
                 },
               });
             }
+
+            await tx.phaseFormula.create({
+              data: {
+                node_id: amountNode.node_id,
+                phase_id: '',
+                cost_item_id: costItem.cost_item_id,
+                year: null,
+                dsl_expression: 'Qrts * Unit Cost',
+                percentage: null,
+                version: null,
+              },
+            });
 
             await tx.calculationResult.create({
               data: {
@@ -153,6 +165,20 @@ export class InvestmentService {
               if (!phaseMaster) {
                 phaseMaster = await tx.phaseMaster.create({
                   data: { phase_name: phase.phase_name },
+                });
+              }
+
+              if (phase.calculation_mode === 'calculated') {
+                await tx.phaseFormula.create({
+                  data: {
+                    node_id: amountNode.node_id,
+                    phase_id: phaseMaster.phase_master_id,
+                    cost_item_id: costItem.cost_item_id,
+                    year: null,
+                    dsl_expression: 'Amount * percentage',
+                    percentage: phase.percentage || null,
+                    version: null,
+                  },
                 });
               }
 
@@ -189,6 +215,7 @@ export class InvestmentService {
         };
       });
     } catch (dbError: any) {
+      console.error('Create error:', dbError);
       return {
         success: false,
         statusCode: 500,
@@ -302,38 +329,19 @@ export class InvestmentService {
               });
             }
 
-            // Delete old inputs and results
             await tx.calculationInput.deleteMany({
               where: { cost_item_id: costItem.cost_item_id },
             });
             await tx.calculationResult.deleteMany({
               where: { cost_item_id: costItem.cost_item_id },
             });
-            // Delete old calculation nodes for this cost item
             await tx.calculationNode.deleteMany({
               where: { cost_item_id: costItem.cost_item_id },
             });
-
-            // Get or create Amount node for this cost item
-            let amountNode = await tx.calculationNode.findFirst({
-              where: { 
-                name: 'Amount',
-                cost_item_id: costItem.cost_item_id,
-              },
+            await tx.phaseFormula.deleteMany({
+              where: { cost_item_id: costItem.cost_item_id },
             });
 
-            if (!amountNode) {
-              amountNode = await tx.calculationNode.create({
-                data: {
-                  node_id: uuidv4(),
-                  name: 'Amount',
-                  node_type: 'CALCULATED',
-                  cost_item_id: costItem.cost_item_id,
-                },
-              });
-            }
-
-            // Create new inputs
             for (const input of item.inputs) {
               let node = await tx.calculationNode.findFirst({
                 where: { 
@@ -362,7 +370,36 @@ export class InvestmentService {
               });
             }
 
-            // Create amount calculation result
+            let amountNode = await tx.calculationNode.findFirst({
+              where: { 
+                name: 'Amount',
+                cost_item_id: costItem.cost_item_id,
+              },
+            });
+
+            if (!amountNode) {
+              amountNode = await tx.calculationNode.create({
+                data: {
+                  node_id: uuidv4(),
+                  name: 'Amount',
+                  node_type: 'CALCULATED',
+                  cost_item_id: costItem.cost_item_id,
+                },
+              });
+            }
+
+            await tx.phaseFormula.create({
+              data: {
+                node_id: amountNode.node_id,
+                phase_id: '',
+                cost_item_id: costItem.cost_item_id,
+                year: null,
+                dsl_expression: 'Qrts * Unit Cost',
+                percentage: null,
+                version: null,
+              },
+            });
+
             await tx.calculationResult.create({
               data: {
                 id: uuidv4(),
@@ -374,7 +411,6 @@ export class InvestmentService {
               },
             });
 
-            // Create phase calculation results
             for (const phase of item.phasing) {
               let phaseMaster = await tx.phaseMaster.findFirst({
                 where: { phase_name: phase.phase_name },
@@ -383,6 +419,20 @@ export class InvestmentService {
               if (!phaseMaster) {
                 phaseMaster = await tx.phaseMaster.create({
                   data: { phase_name: phase.phase_name },
+                });
+              }
+
+              if (phase.calculation_mode === 'calculated') {
+                await tx.phaseFormula.create({
+                  data: {
+                    node_id: amountNode.node_id,
+                    phase_id: phaseMaster.phase_master_id,
+                    cost_item_id: costItem.cost_item_id,
+                    year: null,
+                    dsl_expression: 'Amount * percentage',
+                    percentage: phase.percentage || null,
+                    version: null,
+                  },
                 });
               }
 
@@ -471,7 +521,7 @@ export class InvestmentService {
             include: {
               CalculationInput: true,
               CalculationResult: true,
-              CalculationNode: true,  // ← Added
+              CalculationNode: true,
             }
           },
           operationalYears: true,
@@ -571,7 +621,7 @@ export class InvestmentService {
           mine: true,
           CalculationInput: true,
           CalculationResult: true,
-          CalculationNode: true,  // ← Added
+          CalculationNode: true,
         },
       });
 

@@ -7,7 +7,8 @@ import {
   IsArray, 
   ValidateNested, 
   IsNumber, 
-  IsIn 
+  IsIn,
+  IsOptional,
 } from 'class-validator';
 
 /* ==========================================================================
@@ -30,6 +31,15 @@ export class PhaseDataDto {
   @IsString()
   @IsIn(['manual', 'calculated'])
   calculation_mode: string;
+
+  @ApiProperty({ 
+    example: 25, 
+    required: false,
+    description: 'Percentage value (only required when calculation_mode is "calculated")'
+  })
+  @IsOptional()
+  @IsNumber()
+  percentage?: number;
 }
 
 export class InputNodeDto {
@@ -157,7 +167,7 @@ export class UpdateEntityGroupDto {
 export class UpdateBulkInvestmentDto {
   @ApiProperty({ example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb' })
   @IsNotEmpty()
-  @IsUUID('4') // 🔒 Required to target the specific project mine
+  @IsUUID('4')
   mine_id: string;
 
   @ApiProperty({ example: 'Chuperbhita Simlong OCP' })
@@ -209,6 +219,13 @@ export class DeleteCostItemDto {
     example: '83b9cfd4-6291-4cf5-9988-fa11cbe2d0bb',
     description: 'The UUID of the mine that the cost item belongs to'
   })
+  @IsNotEmpty()
+  @IsUUID('4')
+  mine_id: string;
+}
+
+export class DownloadExcelDto {
+  @ApiProperty({ example: '1ccb745f-8591-4600-af8d-b76105b1366e' })
   @IsNotEmpty()
   @IsUUID('4')
   mine_id: string;
