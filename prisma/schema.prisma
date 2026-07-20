@@ -15,8 +15,8 @@ model Mine {
   location         String?
   createdAt        DateTime              @default(now()) @map("created_at")
   costItems        CostItem[]
-  operationalYears MineOperationalYear[]
   entities         EntityMaster[]
+  operationalYears MineOperationalYear[]
 
   @@map("Mine")
 }
@@ -34,10 +34,10 @@ model MineOperationalYear {
 model EntityMaster {
   entity_master_id String           @id @default(uuid())
   entity_name      String           @map("name")
-  mine_id          String           @map("mine_id")
-  functions        FunctionMaster[]
-  mine             Mine             @relation(fields: [mine_id], references: [mine_id])
+  mine_id          String?          @map("mine_id")
   costItems        CostItem[]
+  mine             Mine?            @relation(fields: [mine_id], references: [mine_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_entity_master_mine")
+  functions        FunctionMaster[]
 
   @@map("EntityMaster")
 }
@@ -56,17 +56,17 @@ model CostItem {
   cost_item_id          String                  @id @default(uuid())
   function_master_id    String
   mine_id               String
-  entity_id             String                  @map("entity_id")
   name                  String
   category              String?
   created_at            DateTime                @default(now())
+  entity_id             String?                 @map("entity_id")
   CalculationDependency CalculationDependency[]
   CalculationInput      CalculationInput[]
   CalculationNode       CalculationNode[]
   CalculationResult     CalculationResult[]
   FunctionMaster        FunctionMaster          @relation(fields: [function_master_id], references: [function_master_id])
   mine                  Mine                    @relation(fields: [mine_id], references: [mine_id])
-  entity                EntityMaster            @relation(fields: [entity_id], references: [entity_master_id])
+  entity                EntityMaster?           @relation(fields: [entity_id], references: [entity_master_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_cost_item_entity")
   PhaseFormula          PhaseFormula[]
 
   @@map("CostItem")

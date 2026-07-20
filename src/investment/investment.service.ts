@@ -33,7 +33,6 @@ export class InvestmentService {
       return await this.prisma.$transaction(async (tx) => {
         const recordsCreated: any[] = [];
         let duplicateFoundMsg: string | null = null;
-        console.log(Object.values(tx), '111111111111111111111111111');
 
         const mine = await tx.mine.create({
           data: {
@@ -48,13 +47,32 @@ export class InvestmentService {
         for (const group of dto.entities) {
           if (duplicateFoundMsg) break;
 
-          let entity = await tx.entityMaster.findFirst({
-            where: { entity_name: group.entity_name },
-          });
+          let entity;
+
+          if (group.entity_id) {
+            entity = await tx.entityMaster.findFirst({
+              where: {
+                entity_master_id: group.entity_id,
+                mine_id: targetedMineId,
+              },
+            });
+          }
+
+          if (!entity) {
+            entity = await tx.entityMaster.findFirst({
+              where: {
+                entity_name: group.entity_name,
+                mine_id: targetedMineId,
+              },
+            });
+          }
 
           if (!entity) {
             entity = await tx.entityMaster.create({
-              data: { entity_name: group.entity_name },
+              data: {
+                entity_name: group.entity_name,
+                mine_id: targetedMineId,
+              },
             });
           }
 
@@ -67,6 +85,8 @@ export class InvestmentService {
               entity_master_id: entity.entity_master_id,
             },
           });
+
+          const entityId = entity.entity_master_id;
 
           for (const item of group.costItems) {
             const duplicateCostItem = await tx.costItem.findFirst({
@@ -85,6 +105,7 @@ export class InvestmentService {
               data: {
                 name: item.name,
                 mine_id: targetedMineId,
+                entity_id: entityId,
                 function_master_id: sheet.function_master_id,
               },
             });
@@ -141,11 +162,9 @@ export class InvestmentService {
                 dsl_expression: 'Qrts * Unit Cost',
                 percentage: null,
                 version: null,
-
                 CostItem: {
                   connect: { cost_item_id: costItem.cost_item_id },
                 },
-
                 CalculationNode: {
                   connect: { node_id: amountNode.node_id },
                 },
@@ -587,7 +606,7 @@ export class InvestmentService {
       };
     }
   }
-  
+
   /**
    * 3. GET ALL PHASES
    */
@@ -634,6 +653,11 @@ export class InvestmentService {
             },
           },
           operationalYears: true,
+          entities: {
+            include: {
+              functions: true,
+            },
+          },
         },
       });
 
@@ -649,7 +673,13 @@ export class InvestmentService {
       let totalInputs = 0;
       let totalResults = 0;
       let totalNodes = 0;
+      let totalFunctions = 0;
       const costItemCount = existingMine.costItems.length;
+      const entityCount = existingMine.entities?.length || 0;
+
+      existingMine.entities?.forEach((entity) => {
+        totalFunctions += entity.functions?.length || 0;
+      });
 
       existingMine.costItems.forEach((item) => {
         totalInputs += item.CalculationInput?.length || 0;
@@ -680,6 +710,21 @@ export class InvestmentService {
           where: { mine_id: dto.mine_id },
         });
 
+        const entityIds =
+          existingMine.entities?.map((e) => e.entity_master_id) || [];
+
+        if (entityIds.length > 0) {
+          await tx.functionMaster.deleteMany({
+            where: {
+              entity_master_id: { in: entityIds },
+            },
+          });
+        }
+
+        await tx.entityMaster.deleteMany({
+          where: { mine_id: dto.mine_id },
+        });
+
         await tx.mineOperationalYear.deleteMany({
           where: { mineId: dto.mine_id },
         });
@@ -698,6 +743,8 @@ export class InvestmentService {
           mine_name: existingMine.name,
           deleted_records: {
             cost_items: costItemCount,
+            entities: entityCount,
+            functions: totalFunctions,
             calculation_inputs: totalInputs,
             calculation_results: totalResults,
             calculation_nodes: totalNodes,
