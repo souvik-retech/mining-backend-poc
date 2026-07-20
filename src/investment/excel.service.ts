@@ -22,6 +22,13 @@ export class ExcelService {
     return sanitized || 'Sheet1';
   }
 
+  /**
+   * Round number to 2 decimal places
+   */
+  private roundToTwoDecimals(value: number): number {
+    return Math.round((value + Number.EPSILON) * 100) / 100;
+  }
+
   async generateInvestmentExcel(mineId: string): Promise<Buffer> {
     // Fetch all data for the mine with complete relations
     const mineData = await this.prisma.mine.findFirst({
@@ -29,9 +36,14 @@ export class ExcelService {
       include: {
         costItems: {
           include: {
+            entity: true,
             FunctionMaster: {
               include: {
-                entity_master: true,
+                entity_functions: {
+                  include: {
+                    entity: true,
+                  },
+                },
               },
             },
             CalculationInput: {
@@ -47,6 +59,15 @@ export class ExcelService {
             },
           },
         },
+        entities: {
+          include: {
+            entity_functions: {
+              include: {
+                function_master: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -54,19 +75,13 @@ export class ExcelService {
       throw new Error('Mine not found');
     }
 
-    // Get all phases dynamically from PhaseMaster table
-    const allPhases = await this.prisma.phaseMaster.findMany({
-      orderBy: {
-        phase_name: 'asc',
-      },
-    });
-    
-    const phaseNames = allPhases.map(p => p.phase_name);
+    // Define phase order - always C1, C2, P1, P2, P3, P4
+    const phaseNames = ['C1', 'C2', 'P1', 'P2', 'P3', 'P4'];
 
-    // Group cost items by entity (from entity_master) - DYNAMIC
+    // Group cost items by entity (from entity direct relation)
     const entityGroups: { [key: string]: any[] } = {};
     mineData.costItems.forEach(item => {
-      const entityName = item.FunctionMaster?.entity_master?.entity_name || 'Unknown';
+      const entityName = item.entity?.entity_name || '';
       if (!entityGroups[entityName]) {
         entityGroups[entityName] = [];
       }
@@ -89,8 +104,8 @@ export class ExcelService {
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet(sheetName);
 
-    // Total columns: Sl no, Details, Manpower, Qrts, Unit cost, Amount + phases
-    const totalColumns = 6 + phaseNames.length;
+    // Total columns: Sl no, Details, Manpower, Qrts, Unit cost, Amount + 6 phases
+    const totalColumns = 6 + 6; // 6 fixed phases: C1, C2, P1, P2, P3, P4
     const getColumnLetter = (index: number): string => {
       let letter = '';
       while (index >= 0) {
@@ -108,7 +123,7 @@ export class ExcelService {
     worksheet.getColumn(4).width = 12;  // Qrts
     worksheet.getColumn(5).width = 12;  // Unit cost
     worksheet.getColumn(6).width = 15;  // Amount
-    for (let i = 0; i < phaseNames.length; i++) {
+    for (let i = 0; i < 6; i++) {
       worksheet.getColumn(7 + i).width = 12;
     }
 
@@ -141,15 +156,13 @@ export class ExcelService {
     headerRow.getCell(2).value = 'Details';
     headerRow.getCell(3).value = 'Manpower';
     headerRow.getCell(4).value = 'Qrts';
-    headerRow.getCell(5).value = 'Unit Cost';
+    headerRow.getCell(5).value = 'Unit cost';
     headerRow.getCell(6).value = 'Amount';
     // Merge "Phasing of investment" across phase columns
-    if (phaseNames.length > 0) {
-      worksheet.mergeCells(`G4:${lastColLetter}4`);
-      headerRow.getCell(7).value = 'Phasing of investment';
-      headerRow.getCell(7).alignment = { horizontal: 'center' };
-      headerRow.getCell(7).font = { bold: true };
-    }
+    worksheet.mergeCells(`G4:${lastColLetter}4`);
+    headerRow.getCell(7).value = 'Phasing of investment';
+    headerRow.getCell(7).alignment = { horizontal: 'center' };
+    headerRow.getCell(7).font = { bold: true };
 
     // Row 5: Phase Names (sub-header)
     const phaseHeaderRow = worksheet.getRow(5);
@@ -160,7 +173,7 @@ export class ExcelService {
     phaseHeaderRow.getCell(4).value = '';
     phaseHeaderRow.getCell(5).value = '';
     phaseHeaderRow.getCell(6).value = '';
-    // Phase names in columns 7 onwards
+    // Phase names in columns 7 onwards - always C1, C2, P1, P2, P3, P4
     phaseNames.forEach((phase, index) => {
       phaseHeaderRow.getCell(7 + index).value = phase;
       phaseHeaderRow.getCell(7 + index).alignment = { horizontal: 'center' };
@@ -235,18 +248,20 @@ export class ExcelService {
         // Get inputs
         const manpowerInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Manpower');
         const qrtsInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Qrts');
-        const unitCostInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Unit Cost');
+        const unitCostInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Unit cost');
 
-        const manpower = manpowerInput?.input_value || 0;
-        const qrts = qrtsInput?.input_value || 0;
-        const unitCost = unitCostInput?.input_value || 0;
-        const amount = item.CalculationResult?.find((cr: any) => cr.node.name === 'Amount' && cr.phase_master_id === null)?.result_value || 0;
+        const manpower = this.roundToTwoDecimals(manpowerInput?.input_value || 0);
+        const qrts = this.roundToTwoDecimals(qrtsInput?.input_value || 0);
+        const unitCost = this.roundToTwoDecimals(unitCostInput?.input_value || 0);
+        const amount = this.roundToTwoDecimals(
+          item.CalculationResult?.find((cr: any) => cr.node.name === 'Amount' && cr.phase_master_id === null)?.result_value || 0
+        );
 
-        // Get phase values
+        // Get phase values - check against phaseNames array
         const phaseValues: { [key: string]: number } = {};
         phaseNames.forEach(p => {
           const phaseResult = item.CalculationResult?.find((cr: any) => cr.phase?.phase_name === p);
-          phaseValues[p] = phaseResult?.result_value || 0;
+          phaseValues[p] = this.roundToTwoDecimals(phaseResult?.result_value || 0);
           entityPhaseTotals[p] += phaseValues[p];
         });
 
@@ -259,7 +274,7 @@ export class ExcelService {
         row.getCell(5).value = unitCost;
         row.getCell(6).value = amount;
         phaseNames.forEach((p, index) => {
-          row.getCell(7 + index).value = phaseValues[p] || 0;
+          row.getCell(7 + index).value = this.roundToTwoDecimals(phaseValues[p] || 0);
         });
 
         // Apply borders and formatting
@@ -283,6 +298,11 @@ export class ExcelService {
         currentRow++;
       }
 
+      // Round entity totals
+      totalManpower = this.roundToTwoDecimals(totalManpower);
+      totalQrts = this.roundToTwoDecimals(totalQrts);
+      entityTotal = this.roundToTwoDecimals(entityTotal);
+
       // ============ SUB-TOTAL ROW ============
       const subTotalRow = worksheet.getRow(currentRow);
       subTotalRow.getCell(1).value = 'Sub-total';
@@ -291,7 +311,7 @@ export class ExcelService {
       subTotalRow.getCell(4).value = totalQrts;
       subTotalRow.getCell(6).value = entityTotal;
       phaseNames.forEach((p, index) => {
-        subTotalRow.getCell(7 + index).value = entityPhaseTotals[p] || 0;
+        subTotalRow.getCell(7 + index).value = this.roundToTwoDecimals(entityPhaseTotals[p] || 0);
       });
       subTotalRow.eachCell((cell) => {
         cell.border = {
@@ -308,12 +328,12 @@ export class ExcelService {
       currentRow++;
 
       // ============ 10% DESIGN ROW ============
-      const designTotal = entityTotal * 0.1;
+      const designTotal = this.roundToTwoDecimals(entityTotal * 0.1);
       const designRow = worksheet.getRow(currentRow);
       designRow.getCell(1).value = 'Design,electrification etc @10%';
       designRow.getCell(6).value = designTotal;
       phaseNames.forEach((p, index) => {
-        const val = (entityPhaseTotals[p] || 0) * 0.1;
+        const val = this.roundToTwoDecimals((entityPhaseTotals[p] || 0) * 0.1);
         designRow.getCell(7 + index).value = val;
       });
       designRow.eachCell((cell) => {
@@ -331,16 +351,18 @@ export class ExcelService {
       currentRow++;
 
       // ============ TOTAL AMOUNT ROW ============
-      const totalAmount = entityTotal + designTotal;
+      const totalAmount = this.roundToTwoDecimals(entityTotal + designTotal);
       const totalRow = worksheet.getRow(currentRow);
       totalRow.getCell(1).value = 'Total amount';
       totalRow.getCell(1).font = { bold: true };
       totalRow.getCell(6).value = totalAmount;
       phaseNames.forEach((p, index) => {
-        const val = (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1);
+        const val = this.roundToTwoDecimals(
+          (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1)
+        );
         totalRow.getCell(7 + index).value = val;
         // Add to overall phase totals
-        overallPhaseTotals[p] = (overallPhaseTotals[p] || 0) + val;
+        overallPhaseTotals[p] = this.roundToTwoDecimals((overallPhaseTotals[p] || 0) + val);
       });
       totalRow.eachCell((cell) => {
         cell.border = {
@@ -361,14 +383,22 @@ export class ExcelService {
       // Store entity totals
       entityGrandTotals[entityName] = totalAmount;
       phaseNames.forEach(p => {
-        entityGrandPhaseTotals[entityName][p] = (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1);
+        entityGrandPhaseTotals[entityName][p] = this.roundToTwoDecimals(
+          (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1)
+        );
       });
 
-      grandTotalOverall += totalAmount;
+      grandTotalOverall = this.roundToTwoDecimals(grandTotalOverall + totalAmount);
       currentRow++;
       // Blank row between entities
       currentRow++;
     }
+
+    // Round grand total
+    grandTotalOverall = this.roundToTwoDecimals(grandTotalOverall);
+    Object.keys(overallPhaseTotals).forEach(key => {
+      overallPhaseTotals[key] = this.roundToTwoDecimals(overallPhaseTotals[key] || 0);
+    });
 
     // ============ GRAND TOTAL ============
     const grandTotalRow = worksheet.getRow(currentRow);

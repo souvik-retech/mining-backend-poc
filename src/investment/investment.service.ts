@@ -916,7 +916,7 @@ export class InvestmentService {
         const entityMap = new Map();
 
         mine.costItems.forEach((costItem) => {
-          const entityName = costItem.entity?.entity_name || 'Unknown';
+          const entityName = costItem.entity?.entity_name || '';
           const entityId = costItem.entity_id || entityName;
 
           if (!entityMap.has(entityId)) {
