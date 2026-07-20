@@ -82,7 +82,20 @@ export class InvestmentService {
             create: {
               function_master_id: dto.function_master_id,
               function_name: dto.function_name,
-              entity_master_id: entity.entity_master_id,
+            },
+          });
+
+          await tx.entityFunction.upsert({
+            where: {
+              entity_id_function_master_id: {
+                entity_id: entity.entity_master_id,
+                function_master_id: sheet.function_master_id,
+              },
+            },
+            update: {},
+            create: {
+              entity_id: entity.entity_master_id,
+              function_master_id: sheet.function_master_id,
             },
           });
 
@@ -300,13 +313,11 @@ export class InvestmentService {
         let duplicateFoundMsg: string | null = null;
         const targetedId = targetMine.mine_id;
 
-        // 1. Update mine name
         const mine = await tx.mine.update({
           where: { mine_id: targetedId },
           data: { name: dto.mine_name },
         });
 
-        // 2. If no entities provided, DELETE ALL cost items for this mine
         if (!dto.entities || dto.entities.length === 0) {
           await tx.costItem.deleteMany({
             where: { mine_id: targetedId },
@@ -320,24 +331,20 @@ export class InvestmentService {
           };
         }
 
-        // 3. Get all existing cost item IDs for this mine
         const existingCostItems = await tx.costItem.findMany({
           where: { mine_id: targetedId },
           select: { cost_item_id: true },
         });
 
-        // 4. Get all cost item IDs from the payload (filter out undefined)
         const payloadCostItemIds = dto.entities
           .flatMap((group) => group.costItems)
           .map((item) => item.id)
           .filter((id) => id !== undefined && id !== null);
 
-        // 5. Find IDs to delete (existing but not in payload)
         const idsToDelete = existingCostItems
           .map((item) => item.cost_item_id)
           .filter((id) => !payloadCostItemIds.includes(id));
 
-        // 6. Delete cost items that are not in the payload
         if (idsToDelete.length > 0) {
           await tx.costItem.deleteMany({
             where: {
@@ -346,17 +353,35 @@ export class InvestmentService {
           });
         }
 
-        // 7. Process entities from payload (update or create)
         for (const group of dto.entities) {
           if (duplicateFoundMsg) break;
 
-          let entity = await tx.entityMaster.findFirst({
-            where: { entity_name: group.entity_name },
-          });
+          let entity;
+
+          if (group.entity_id) {
+            entity = await tx.entityMaster.findFirst({
+              where: {
+                entity_master_id: group.entity_id,
+                mine_id: targetedId,
+              },
+            });
+          }
+
+          if (!entity) {
+            entity = await tx.entityMaster.findFirst({
+              where: {
+                entity_name: group.entity_name,
+                mine_id: targetedId,
+              },
+            });
+          }
 
           if (!entity) {
             entity = await tx.entityMaster.create({
-              data: { entity_name: group.entity_name },
+              data: {
+                entity_name: group.entity_name,
+                mine_id: targetedId,
+              },
             });
           }
 
@@ -366,14 +391,28 @@ export class InvestmentService {
             create: {
               function_master_id: dto.function_master_id,
               function_name: dto.function_name,
-              entity_master_id: entity.entity_master_id,
             },
           });
+
+          await tx.entityFunction.upsert({
+            where: {
+              entity_id_function_master_id: {
+                entity_id: entity.entity_master_id,
+                function_master_id: sheet.function_master_id,
+              },
+            },
+            update: {},
+            create: {
+              entity_id: entity.entity_master_id,
+              function_master_id: sheet.function_master_id,
+            },
+          });
+
+          const entityId = entity.entity_master_id;
 
           for (const item of group.costItems) {
             let costItem;
 
-            // Check if this cost item already exists in the database
             const existingCostItem = await tx.costItem.findFirst({
               where: {
                 name: item.name,
@@ -381,58 +420,54 @@ export class InvestmentService {
               },
             });
 
-            // If item.id is provided but doesn't exist in DB, treat as new
             if (item.id) {
-              // Check if the ID actually exists in the database
               const recordExists = await tx.costItem.findFirst({
                 where: { cost_item_id: item.id },
               });
 
               if (recordExists) {
-                // Update existing cost item
                 costItem = await tx.costItem.update({
                   where: { cost_item_id: item.id },
                   data: {
                     name: item.name,
+                    entity_id: entityId,
                     function_master_id: sheet.function_master_id,
                   },
                 });
               } else {
-                // ID provided but not found - create new
                 costItem = await tx.costItem.create({
                   data: {
                     cost_item_id: item.id,
                     name: item.name,
                     mine_id: targetedId,
+                    entity_id: entityId,
                     function_master_id: sheet.function_master_id,
                   },
                 });
               }
             } else {
-              // No ID provided - check if name exists
               if (existingCostItem) {
-                // Update by name
                 costItem = await tx.costItem.update({
                   where: { cost_item_id: existingCostItem.cost_item_id },
                   data: {
                     name: item.name,
+                    entity_id: entityId,
                     function_master_id: sheet.function_master_id,
                   },
                 });
               } else {
-                // Create new
                 costItem = await tx.costItem.create({
                   data: {
                     cost_item_id: uuidv4(),
                     name: item.name,
                     mine_id: targetedId,
+                    entity_id: entityId,
                     function_master_id: sheet.function_master_id,
                   },
                 });
               }
             }
 
-            // Delete old inputs, results, nodes, and phase formulas
             await tx.calculationInput.deleteMany({
               where: { cost_item_id: costItem.cost_item_id },
             });
@@ -446,7 +481,6 @@ export class InvestmentService {
               where: { cost_item_id: costItem.cost_item_id },
             });
 
-            // Create input nodes
             for (const input of item.inputs) {
               let node = await tx.calculationNode.findFirst({
                 where: {
@@ -475,7 +509,6 @@ export class InvestmentService {
               });
             }
 
-            // Get or create Amount node
             let amountNode = await tx.calculationNode.findFirst({
               where: {
                 name: 'Amount',
@@ -494,7 +527,6 @@ export class InvestmentService {
               });
             }
 
-            // Create PhaseFormula for Amount
             await tx.phaseFormula.create({
               data: {
                 year: null,
@@ -514,7 +546,6 @@ export class InvestmentService {
               },
             });
 
-            // Create CalculationResult for Amount
             await tx.calculationResult.create({
               data: {
                 id: uuidv4(),
@@ -526,7 +557,6 @@ export class InvestmentService {
               },
             });
 
-            // Handle phases
             for (const phase of item.phasing) {
               let phaseMaster = await tx.phaseMaster.findFirst({
                 where: { phase_name: phase.phase_name },
@@ -655,7 +685,7 @@ export class InvestmentService {
           operationalYears: true,
           entities: {
             include: {
-              functions: true,
+              entity_functions: true,
             },
           },
         },
@@ -673,12 +703,12 @@ export class InvestmentService {
       let totalInputs = 0;
       let totalResults = 0;
       let totalNodes = 0;
-      let totalFunctions = 0;
+      let totalEntityFunctions = 0;
       const costItemCount = existingMine.costItems.length;
       const entityCount = existingMine.entities?.length || 0;
 
       existingMine.entities?.forEach((entity) => {
-        totalFunctions += entity.functions?.length || 0;
+        totalEntityFunctions += entity.entity_functions?.length || 0;
       });
 
       existingMine.costItems.forEach((item) => {
@@ -714,9 +744,9 @@ export class InvestmentService {
           existingMine.entities?.map((e) => e.entity_master_id) || [];
 
         if (entityIds.length > 0) {
-          await tx.functionMaster.deleteMany({
+          await tx.entityFunction.deleteMany({
             where: {
-              entity_master_id: { in: entityIds },
+              entity_id: { in: entityIds },
             },
           });
         }
@@ -744,7 +774,7 @@ export class InvestmentService {
           deleted_records: {
             cost_items: costItemCount,
             entities: entityCount,
-            functions: totalFunctions,
+            entity_functions: totalEntityFunctions,
             calculation_inputs: totalInputs,
             calculation_results: totalResults,
             calculation_nodes: totalNodes,
@@ -852,11 +882,8 @@ export class InvestmentService {
         include: {
           costItems: {
             include: {
-              FunctionMaster: {
-                include: {
-                  entity_master: true,
-                },
-              },
+              entity: true,
+              FunctionMaster: true,
               CalculationInput: {
                 include: {
                   node: true,
@@ -870,23 +897,27 @@ export class InvestmentService {
               },
             },
           },
+          entities: {
+            include: {
+              entity_functions: {
+                include: {
+                  function_master: true,
+                },
+              },
+            },
+          },
         },
         orderBy: {
           name: 'asc',
         },
       });
 
-      // Transform data to the required format
       const formattedData = mines.map((mine) => {
-        // Group cost items by entity
         const entityMap = new Map();
 
         mine.costItems.forEach((costItem) => {
-          const entityName =
-            costItem.FunctionMaster?.entity_master?.entity_name || 'Unknown';
-          const entityId =
-            costItem.FunctionMaster?.entity_master?.entity_master_id ||
-            entityName;
+          const entityName = costItem.entity?.entity_name || 'Unknown';
+          const entityId = costItem.entity_id || entityName;
 
           if (!entityMap.has(entityId)) {
             entityMap.set(entityId, {
@@ -896,18 +927,15 @@ export class InvestmentService {
             });
           }
 
-          // Get inputs
           const inputs = costItem.CalculationInput.map((input) => ({
             node_name: input.node?.name || '',
             value: input.input_value || 0,
           }));
 
-          // Get amount
           const amountResult = costItem.CalculationResult.find(
             (cr) => cr.node?.name === 'Amount' && cr.phase_master_id === null,
           );
 
-          // Get phasing
           const phasing = costItem.CalculationResult.filter(
             (cr) => cr.node?.name === 'Amount' && cr.phase_master_id !== null,
           ).map((cr) => ({
@@ -925,14 +953,13 @@ export class InvestmentService {
           });
         });
 
-        // Get function master details
         const firstCostItem = mine.costItems[0];
         const functionMaster = firstCostItem?.FunctionMaster;
 
         return {
           mine_id: mine.mine_id,
           mine_name: mine.name,
-          appendix_label: 'APPENDIX A 2.2', // You can make this dynamic if needed
+          appendix_label: 'APPENDIX A 2.2',
           function_master_id: functionMaster?.function_master_id || '',
           function_name: functionMaster?.function_name || '',
           entities: Array.from(entityMap.values()),
