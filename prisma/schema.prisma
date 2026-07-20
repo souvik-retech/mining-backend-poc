@@ -16,6 +16,7 @@ model Mine {
   createdAt        DateTime              @default(now()) @map("created_at")
   costItems        CostItem[]
   operationalYears MineOperationalYear[]
+  entities         EntityMaster[]
 
   @@map("Mine")
 }
@@ -33,7 +34,9 @@ model MineOperationalYear {
 model EntityMaster {
   entity_master_id String           @id @default(uuid())
   entity_name      String           @map("name")
+  mine_id          String           @map("mine_id")
   functions        FunctionMaster[]
+  mine             Mine             @relation(fields: [mine_id], references: [mine_id])
 
   @@map("EntityMaster")
 }
@@ -52,6 +55,7 @@ model CostItem {
   cost_item_id          String                  @id @default(uuid())
   function_master_id    String
   mine_id               String
+  entity_id             String                  @map("entity_id")
   name                  String
   category              String?
   created_at            DateTime                @default(now())
@@ -61,6 +65,7 @@ model CostItem {
   CalculationResult     CalculationResult[]
   FunctionMaster        FunctionMaster          @relation(fields: [function_master_id], references: [function_master_id])
   mine                  Mine                    @relation(fields: [mine_id], references: [mine_id])
+  entity                EntityMaster            @relation(fields: [entity_id], references: [entity_master_id])
   PhaseFormula          PhaseFormula[]
 
   @@map("CostItem")

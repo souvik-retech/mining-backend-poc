@@ -281,20 +281,53 @@ export class InvestmentService {
         let duplicateFoundMsg: string | null = null;
         const targetedId = targetMine.mine_id;
 
+        // 1. Update mine name
         const mine = await tx.mine.update({
           where: { mine_id: targetedId },
           data: { name: dto.mine_name },
         });
 
+        // 2. If no entities provided, DELETE ALL cost items for this mine
         if (!dto.entities || dto.entities.length === 0) {
+          await tx.costItem.deleteMany({
+            where: { mine_id: targetedId },
+          });
+
           return {
             success: true,
             statusCode: 200,
-            message: `Mine name updated successfully to "${dto.mine_name}".`,
+            message: `Mine name updated successfully to "${dto.mine_name}" and all cost items removed.`,
             count: 0,
           };
         }
 
+        // 3. Get all existing cost item IDs for this mine
+        const existingCostItems = await tx.costItem.findMany({
+          where: { mine_id: targetedId },
+          select: { cost_item_id: true },
+        });
+
+        // 4. Get all cost item IDs from the payload (filter out undefined)
+        const payloadCostItemIds = dto.entities
+          .flatMap((group) => group.costItems)
+          .map((item) => item.id)
+          .filter((id) => id !== undefined && id !== null);
+
+        // 5. Find IDs to delete (existing but not in payload)
+        const idsToDelete = existingCostItems
+          .map((item) => item.cost_item_id)
+          .filter((id) => !payloadCostItemIds.includes(id));
+
+        // 6. Delete cost items that are not in the payload
+        if (idsToDelete.length > 0) {
+          await tx.costItem.deleteMany({
+            where: {
+              cost_item_id: { in: idsToDelete },
+            },
+          });
+        }
+
+        // 7. Process entities from payload (update or create)
         for (const group of dto.entities) {
           if (duplicateFoundMsg) break;
 
@@ -319,6 +352,9 @@ export class InvestmentService {
           });
 
           for (const item of group.costItems) {
+            let costItem;
+
+            // Check if this cost item already exists in the database
             const existingCostItem = await tx.costItem.findFirst({
               where: {
                 name: item.name,
@@ -326,27 +362,58 @@ export class InvestmentService {
               },
             });
 
-            let costItem;
+            // If item.id is provided but doesn't exist in DB, treat as new
+            if (item.id) {
+              // Check if the ID actually exists in the database
+              const recordExists = await tx.costItem.findFirst({
+                where: { cost_item_id: item.id },
+              });
 
-            if (existingCostItem) {
-              costItem = await tx.costItem.update({
-                where: { cost_item_id: existingCostItem.cost_item_id },
-                data: {
-                  name: item.name,
-                  function_master_id: sheet.function_master_id,
-                },
-              });
+              if (recordExists) {
+                // Update existing cost item
+                costItem = await tx.costItem.update({
+                  where: { cost_item_id: item.id },
+                  data: {
+                    name: item.name,
+                    function_master_id: sheet.function_master_id,
+                  },
+                });
+              } else {
+                // ID provided but not found - create new
+                costItem = await tx.costItem.create({
+                  data: {
+                    cost_item_id: item.id,
+                    name: item.name,
+                    mine_id: targetedId,
+                    function_master_id: sheet.function_master_id,
+                  },
+                });
+              }
             } else {
-              costItem = await tx.costItem.create({
-                data: {
-                  cost_item_id: item.id || uuidv4(),
-                  name: item.name,
-                  mine_id: targetedId,
-                  function_master_id: sheet.function_master_id,
-                },
-              });
+              // No ID provided - check if name exists
+              if (existingCostItem) {
+                // Update by name
+                costItem = await tx.costItem.update({
+                  where: { cost_item_id: existingCostItem.cost_item_id },
+                  data: {
+                    name: item.name,
+                    function_master_id: sheet.function_master_id,
+                  },
+                });
+              } else {
+                // Create new
+                costItem = await tx.costItem.create({
+                  data: {
+                    cost_item_id: uuidv4(),
+                    name: item.name,
+                    mine_id: targetedId,
+                    function_master_id: sheet.function_master_id,
+                  },
+                });
+              }
             }
 
+            // Delete old inputs, results, nodes, and phase formulas
             await tx.calculationInput.deleteMany({
               where: { cost_item_id: costItem.cost_item_id },
             });
@@ -360,6 +427,7 @@ export class InvestmentService {
               where: { cost_item_id: costItem.cost_item_id },
             });
 
+            // Create input nodes
             for (const input of item.inputs) {
               let node = await tx.calculationNode.findFirst({
                 where: {
@@ -388,6 +456,7 @@ export class InvestmentService {
               });
             }
 
+            // Get or create Amount node
             let amountNode = await tx.calculationNode.findFirst({
               where: {
                 name: 'Amount',
@@ -406,12 +475,9 @@ export class InvestmentService {
               });
             }
 
-            // Create PhaseFormula for Amount (phase_id = null)
+            // Create PhaseFormula for Amount
             await tx.phaseFormula.create({
               data: {
-                node_id: amountNode.node_id,
-                phase_id: null,
-                cost_item_id: costItem.cost_item_id,
                 year: null,
                 dsl_expression: 'Qrts * Unit Cost',
                 percentage: null,
@@ -429,6 +495,7 @@ export class InvestmentService {
               },
             });
 
+            // Create CalculationResult for Amount
             await tx.calculationResult.create({
               data: {
                 id: uuidv4(),
@@ -440,6 +507,7 @@ export class InvestmentService {
               },
             });
 
+            // Handle phases
             for (const phase of item.phasing) {
               let phaseMaster = await tx.phaseMaster.findFirst({
                 where: { phase_name: phase.phase_name },
@@ -454,9 +522,6 @@ export class InvestmentService {
               if (phase.calculation_mode === 'calculated') {
                 await tx.phaseFormula.create({
                   data: {
-                    node_id: amountNode.node_id,
-                    phase_id: phaseMaster.phase_master_id,
-                    cost_item_id: costItem.cost_item_id,
                     year: null,
                     dsl_expression: 'Amount * percentage',
                     percentage: phase.percentage || null,
@@ -522,7 +587,7 @@ export class InvestmentService {
       };
     }
   }
-
+  
   /**
    * 3. GET ALL PHASES
    */
@@ -786,7 +851,7 @@ export class InvestmentService {
 
           // Get inputs
           const inputs = costItem.CalculationInput.map((input) => ({
-            node_name: input.node?.name || 'Unknown',
+            node_name: input.node?.name || '',
             value: input.input_value || 0,
           }));
 
@@ -799,7 +864,7 @@ export class InvestmentService {
           const phasing = costItem.CalculationResult.filter(
             (cr) => cr.node?.name === 'Amount' && cr.phase_master_id !== null,
           ).map((cr) => ({
-            phase_name: cr.phase?.phase_name || 'Unknown',
+            phase_name: cr.phase?.phase_name || '',
             value: cr.result_value || 0,
             calculation_mode: cr.type || 'manual',
           }));

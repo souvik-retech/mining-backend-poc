@@ -1,3 +1,4 @@
+// src/investment/excel.service.ts
 import { Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../prisma.service';
@@ -5,6 +6,21 @@ import { PrismaService } from '../prisma.service';
 @Injectable()
 export class ExcelService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Sanitize sheet name by removing invalid characters
+   * Excel sheet names cannot contain: * ? : \\ / [ ]
+   */
+  private sanitizeSheetName(name: string): string {
+    if (!name) return 'Sheet1';
+    // Remove invalid characters: * ? : \ / [ ]
+    let sanitized = name.replace(/[\\\/\?\*\[\]:]/g, '');
+    // Trim to max 31 characters (Excel limit)
+    if (sanitized.length > 31) {
+      sanitized = sanitized.substring(0, 31);
+    }
+    return sanitized || 'Sheet1';
+  }
 
   async generateInvestmentExcel(mineId: string): Promise<Buffer> {
     // Fetch all data for the mine with complete relations
@@ -46,9 +62,8 @@ export class ExcelService {
     });
     
     const phaseNames = allPhases.map(p => p.phase_name);
-    const totalColumns = 6 + phaseNames.length; // Sl no, Details, Manpower, Qrts, Unit cost, Amount + phases
 
-    // Group cost items by entity (from entity_master)
+    // Group cost items by entity (from entity_master) - DYNAMIC
     const entityGroups: { [key: string]: any[] } = {};
     mineData.costItems.forEach(item => {
       const entityName = item.FunctionMaster?.entity_master?.entity_name || 'Unknown';
@@ -58,31 +73,24 @@ export class ExcelService {
       entityGroups[entityName].push(item);
     });
 
-    // Get the function name (sheet name)
-    const functionName = mineData.costItems[0]?.FunctionMaster?.function_name || 'Investment Report';
+    // Get all entity names dynamically from the groups
+    const entityNames = Object.keys(entityGroups);
+
+    // If no entities found, throw error
+    if (entityNames.length === 0) {
+      throw new Error('No cost items found for this mine');
+    }
+
+    // Get the function name (sheet name) and sanitize it
+    const rawFunctionName = mineData.costItems[0]?.FunctionMaster?.function_name || 'Investment Report';
+    const sheetName = this.sanitizeSheetName(rawFunctionName);
 
     // Create workbook
     const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet(functionName);
+    const worksheet = workbook.addWorksheet(sheetName);
 
-    // Set column widths dynamically
-    const columns = [
-      { header: 'Sl no', key: 'slNo', width: 8 },
-      { header: 'Details', key: 'details', width: 50 },
-      { header: 'Manpower', key: 'manpower', width: 12 },
-      { header: 'Qrts', key: 'qrts', width: 12 },
-      { header: 'Unit cost', key: 'unitCost', width: 12 },
-      { header: 'Amount', key: 'amount', width: 15 },
-    ];
-    
-    // Add phase columns dynamically
-    phaseNames.forEach(phase => {
-      columns.push({ header: phase, key: phase, width: 12 });
-    });
-    
-    worksheet.columns = columns;
-
-    // Get column letters for merging (A, B, C, ...)
+    // Total columns: Sl no, Details, Manpower, Qrts, Unit cost, Amount + phases
+    const totalColumns = 6 + phaseNames.length;
     const getColumnLetter = (index: number): string => {
       let letter = '';
       while (index >= 0) {
@@ -91,72 +99,126 @@ export class ExcelService {
       }
       return letter;
     };
-
     const lastColLetter = getColumnLetter(totalColumns - 1);
 
-    // Title Row
+    // Set column widths
+    worksheet.getColumn(1).width = 8;   // Sl no
+    worksheet.getColumn(2).width = 50;  // Details
+    worksheet.getColumn(3).width = 12;  // Manpower
+    worksheet.getColumn(4).width = 12;  // Qrts
+    worksheet.getColumn(5).width = 12;  // Unit cost
+    worksheet.getColumn(6).width = 15;  // Amount
+    for (let i = 0; i < phaseNames.length; i++) {
+      worksheet.getColumn(7 + i).width = 12;
+    }
+
+    // ============ TITLE SECTION ============
+    // Row 1: Mine Name (merged)
     worksheet.mergeCells(`A1:${lastColLetter}1`);
     const titleCell = worksheet.getCell('A1');
     titleCell.value = mineData.name.toUpperCase();
     titleCell.font = { size: 16, bold: true };
     titleCell.alignment = { horizontal: 'center' };
 
-    // Subtitle Row
+    // Row 2: Subtitle (merged)
     worksheet.mergeCells(`A2:${lastColLetter}2`);
     const subtitleCell = worksheet.getCell('A2');
-    subtitleCell.value = `Estimated investment on ${functionName}`;
+    subtitleCell.value = `Estimated investment on ${rawFunctionName}`;
     subtitleCell.font = { size: 12, bold: true };
     subtitleCell.alignment = { horizontal: 'center' };
 
-    // Currency Row
+    // Row 3: Currency (right aligned, merged)
     worksheet.mergeCells(`A3:${lastColLetter}3`);
     const currencyCell = worksheet.getCell('A3');
     currencyCell.value = 'Rs lakh';
     currencyCell.font = { size: 12 };
     currencyCell.alignment = { horizontal: 'right' };
 
-    // Header Row
+    // ============ HEADER SECTION ============
+    // Row 4: Main Headers
     const headerRow = worksheet.getRow(4);
-    const headers = ['Sl no', 'Details', 'Manpower', 'Qrts', 'Unit cost', 'Amount', ...phaseNames];
-    headers.forEach((h, i) => {
-      const cell = headerRow.getCell(i + 1);
-      cell.value = h;
-      cell.font = { bold: true };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE0E0E0' },
-      };
-      cell.alignment = { horizontal: 'center', vertical: 'middle' };
-      cell.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
+    headerRow.getCell(1).value = 'Sl no';
+    headerRow.getCell(2).value = 'Details';
+    headerRow.getCell(3).value = 'Manpower';
+    headerRow.getCell(4).value = 'Qrts';
+    headerRow.getCell(5).value = 'Unit Cost';
+    headerRow.getCell(6).value = 'Amount';
+    // Merge "Phasing of investment" across phase columns
+    if (phaseNames.length > 0) {
+      worksheet.mergeCells(`G4:${lastColLetter}4`);
+      headerRow.getCell(7).value = 'Phasing of investment';
+      headerRow.getCell(7).alignment = { horizontal: 'center' };
+      headerRow.getCell(7).font = { bold: true };
+    }
+
+    // Row 5: Phase Names (sub-header)
+    const phaseHeaderRow = worksheet.getRow(5);
+    // For columns 1-6, leave empty (they are under main headers)
+    phaseHeaderRow.getCell(1).value = '';
+    phaseHeaderRow.getCell(2).value = '';
+    phaseHeaderRow.getCell(3).value = '';
+    phaseHeaderRow.getCell(4).value = '';
+    phaseHeaderRow.getCell(5).value = '';
+    phaseHeaderRow.getCell(6).value = '';
+    // Phase names in columns 7 onwards
+    phaseNames.forEach((phase, index) => {
+      phaseHeaderRow.getCell(7 + index).value = phase;
+      phaseHeaderRow.getCell(7 + index).alignment = { horizontal: 'center' };
+      phaseHeaderRow.getCell(7 + index).font = { bold: true };
     });
 
-    let currentRow = 5;
-    const grandTotals: { [key: string]: number } = {};
-    const grandPhaseTotals: { [key: string]: number } = {};
+    // Apply borders and styles to header rows
+    for (let row = 4; row <= 5; row++) {
+      const currentRow = worksheet.getRow(row);
+      currentRow.eachCell((cell) => {
+        cell.border = {
+          top: { style: 'thin' },
+          left: { style: 'thin' },
+          bottom: { style: 'thin' },
+          right: { style: 'thin' },
+        };
+        if (row === 4) {
+          cell.font = { bold: true };
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: 'FFE0E0E0' },
+          };
+        }
+      });
+    }
+
+    let currentRow = 6;
+    const entityGrandTotals: { [key: string]: number } = {};
+    const entityGrandPhaseTotals: { [key: string]: { [phase: string]: number } } = {};
     
-    // Initialize grand totals
-    phaseNames.forEach(p => {
-      grandPhaseTotals[p] = 0;
+    // Initialize grand totals for all entities
+    entityNames.forEach(entityName => {
+      entityGrandTotals[entityName] = 0;
+      entityGrandPhaseTotals[entityName] = {};
+      phaseNames.forEach(p => {
+        entityGrandPhaseTotals[entityName][p] = 0;
+      });
     });
 
-    // Process each entity group (dynamically)
-    const entityNames = Object.keys(entityGroups);
-    const entityTotals: { [key: string]: any } = {};
+    // Track totals for final rows
+    let grandTotalOverall = 0;
+    const overallPhaseTotals: { [key: string]: number } = {};
+    phaseNames.forEach(p => {
+      overallPhaseTotals[p] = 0;
+    });
 
+    // ============ PROCESS ENTITIES (DYNAMIC) ============
     for (const entityName of entityNames) {
       const items = entityGroups[entityName];
-      
-      // Entity Header
+
+      // ============ ENTITY HEADER ============
       const entityHeaderRow = worksheet.getRow(currentRow);
-      entityHeaderRow.getCell(1).value = `FOR ${entityName}`;
-      entityHeaderRow.getCell(1).font = { bold: true, size: 12 };
-      worksheet.mergeCells(`A${currentRow}:${lastColLetter}${currentRow}`);
+      entityHeaderRow.getCell(2).value = `FOR ${entityName}`;
+      entityHeaderRow.getCell(2).font = { bold: true, size: 12 };
+      // Merge entity header across all columns
+      worksheet.mergeCells(`B${currentRow}:${lastColLetter}${currentRow}`);
       currentRow++;
 
       let entityTotal = 0;
@@ -168,19 +230,19 @@ export class ExcelService {
         entityPhaseTotals[p] = 0;
       });
 
-      // Cost items for this entity
+      // ============ COST ITEMS ============
       for (const item of items) {
-        // Get inputs dynamically
+        // Get inputs
         const manpowerInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Manpower');
         const qrtsInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Qrts');
-        const unitCostInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Unit cost');
+        const unitCostInput = item.CalculationInput?.find((ci: any) => ci.node.name === 'Unit Cost');
 
         const manpower = manpowerInput?.input_value || 0;
         const qrts = qrtsInput?.input_value || 0;
         const unitCost = unitCostInput?.input_value || 0;
-        const amount = item.CalculationResult?.find((cr: any) => cr.node.name === 'Amount')?.result_value || 0;
+        const amount = item.CalculationResult?.find((cr: any) => cr.node.name === 'Amount' && cr.phase_master_id === null)?.result_value || 0;
 
-        // Get phase values dynamically
+        // Get phase values
         const phaseValues: { [key: string]: number } = {};
         phaseNames.forEach(p => {
           const phaseResult = item.CalculationResult?.find((cr: any) => cr.phase?.phase_name === p);
@@ -196,8 +258,6 @@ export class ExcelService {
         row.getCell(4).value = qrts;
         row.getCell(5).value = unitCost;
         row.getCell(6).value = amount;
-        
-        // Write phase values dynamically
         phaseNames.forEach((p, index) => {
           row.getCell(7 + index).value = phaseValues[p] || 0;
         });
@@ -210,7 +270,8 @@ export class ExcelService {
             bottom: { style: 'thin' },
             right: { style: 'thin' },
           };
-          if (typeof cell.value === 'number') {
+          const colNumber = Number(cell.col);
+          if (typeof cell.value === 'number' && colNumber >= 3) {
             cell.numFmt = '#,##0.00';
           }
         });
@@ -222,15 +283,7 @@ export class ExcelService {
         currentRow++;
       }
 
-      // Store entity totals for grand total
-      entityTotals[entityName] = {
-        total: entityTotal,
-        manpower: totalManpower,
-        qrts: totalQrts,
-        phases: { ...entityPhaseTotals }
-      };
-
-      // Sub-total row
+      // ============ SUB-TOTAL ROW ============
       const subTotalRow = worksheet.getRow(currentRow);
       subTotalRow.getCell(1).value = 'Sub-total';
       subTotalRow.getCell(1).font = { bold: true };
@@ -247,13 +300,14 @@ export class ExcelService {
           bottom: { style: 'thin' },
           right: { style: 'thin' },
         };
-        if (typeof cell.value === 'number') {
+        const colNumber = Number(cell.col);
+        if (typeof cell.value === 'number' && colNumber >= 3) {
           cell.numFmt = '#,##0.00';
         }
       });
       currentRow++;
 
-      // 10% Design, electrification etc
+      // ============ 10% DESIGN ROW ============
       const designTotal = entityTotal * 0.1;
       const designRow = worksheet.getRow(currentRow);
       designRow.getCell(1).value = 'Design,electrification etc @10%';
@@ -269,13 +323,14 @@ export class ExcelService {
           bottom: { style: 'thin' },
           right: { style: 'thin' },
         };
-        if (typeof cell.value === 'number') {
+        const colNumber = Number(cell.col);
+        if (typeof cell.value === 'number' && colNumber >= 3) {
           cell.numFmt = '#,##0.00';
         }
       });
       currentRow++;
 
-      // Total for entity
+      // ============ TOTAL AMOUNT ROW ============
       const totalAmount = entityTotal + designTotal;
       const totalRow = worksheet.getRow(currentRow);
       totalRow.getCell(1).value = 'Total amount';
@@ -284,8 +339,8 @@ export class ExcelService {
       phaseNames.forEach((p, index) => {
         const val = (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1);
         totalRow.getCell(7 + index).value = val;
-        // Add to grand phase totals
-        grandPhaseTotals[p] = (grandPhaseTotals[p] || 0) + val;
+        // Add to overall phase totals
+        overallPhaseTotals[p] = (overallPhaseTotals[p] || 0) + val;
       });
       totalRow.eachCell((cell) => {
         cell.border = {
@@ -294,7 +349,8 @@ export class ExcelService {
           bottom: { style: 'thin' },
           right: { style: 'thin' },
         };
-        if (typeof cell.value === 'number') {
+        const colNumber = Number(cell.col);
+        if (typeof cell.value === 'number' && colNumber >= 3) {
           cell.numFmt = '#,##0.00';
         }
         if (cell.font) {
@@ -302,24 +358,25 @@ export class ExcelService {
         }
       });
 
-      // Add to grand total
-      grandTotals[entityName] = totalAmount;
+      // Store entity totals
+      entityGrandTotals[entityName] = totalAmount;
+      phaseNames.forEach(p => {
+        entityGrandPhaseTotals[entityName][p] = (entityPhaseTotals[p] || 0) + ((entityPhaseTotals[p] || 0) * 0.1);
+      });
+
+      grandTotalOverall += totalAmount;
       currentRow++;
-      
       // Blank row between entities
       currentRow++;
     }
 
-    // Calculate grand total
-    const grandTotalAmount = Object.values(grandTotals).reduce((sum, val) => sum + val, 0);
-
-    // Grand Total Row
+    // ============ GRAND TOTAL ============
     const grandTotalRow = worksheet.getRow(currentRow);
     grandTotalRow.getCell(1).value = 'GRAND TOTAL';
     grandTotalRow.getCell(1).font = { bold: true, size: 12 };
-    grandTotalRow.getCell(6).value = grandTotalAmount;
+    grandTotalRow.getCell(6).value = grandTotalOverall;
     phaseNames.forEach((p, index) => {
-      grandTotalRow.getCell(7 + index).value = grandPhaseTotals[p] || 0;
+      grandTotalRow.getCell(7 + index).value = overallPhaseTotals[p] || 0;
     });
     grandTotalRow.eachCell((cell) => {
       cell.border = {
@@ -328,7 +385,8 @@ export class ExcelService {
         bottom: { style: 'thin' },
         right: { style: 'thin' },
       };
-      if (typeof cell.value === 'number') {
+      const colNumber = Number(cell.col);
+      if (typeof cell.value === 'number' && colNumber >= 3) {
         cell.numFmt = '#,##0.00';
       }
       if (cell.font) {
@@ -337,17 +395,18 @@ export class ExcelService {
     });
     currentRow++;
 
-    // TOTAL ECL+MDO Row (dynamic based on entities)
-    const totalECLMDO = worksheet.getRow(currentRow);
+    // ============ TOTAL ENTITIES ROW (Dynamic) ============
+    const totalEntitiesRow = worksheet.getRow(currentRow);
     const entityNamesStr = entityNames.join('+');
-    totalECLMDO.getCell(1).value = `TOTAL ${entityNamesStr}`;
-    totalECLMDO.getCell(1).font = { bold: true };
-    totalECLMDO.getCell(6).value = grandTotalAmount;
+    totalEntitiesRow.getCell(1).value = `TOTAL ${entityNamesStr}`;
+    totalEntitiesRow.getCell(1).font = { bold: true };
+    totalEntitiesRow.getCell(6).value = grandTotalOverall;
     phaseNames.forEach((p, index) => {
-      totalECLMDO.getCell(7 + index).value = grandPhaseTotals[p] || 0;
+      totalEntitiesRow.getCell(7 + index).value = overallPhaseTotals[p] || 0;
     });
-    totalECLMDO.eachCell((cell) => {
-      if (typeof cell.value === 'number') {
+    totalEntitiesRow.eachCell((cell) => {
+      const colNumber = Number(cell.col);
+      if (typeof cell.value === 'number' && colNumber >= 3) {
         cell.numFmt = '#,##0.00';
       }
       if (cell.font) {
