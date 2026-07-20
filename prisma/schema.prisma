@@ -37,6 +37,7 @@ model EntityMaster {
   mine_id          String           @map("mine_id")
   functions        FunctionMaster[]
   mine             Mine             @relation(fields: [mine_id], references: [mine_id])
+  costItems        CostItem[]
 
   @@map("EntityMaster")
 }
